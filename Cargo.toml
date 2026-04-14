@@ -1,0 +1,40 @@
+[package]
+name = "ankh"
+version = "0.1.0"
+edition = "2021"
+authors = ["ANKH Kernel Team"]
+description = "ANKH - AI-Native Capability-Secure Microkernel"
+
+[dependencies]
+raw-cpuid = { version = "10.7", default-features = false }
+
+[features]
+default = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+panic = "abort"
+
+[profile.dev]
+opt-level = 0
+panic = "abort"
+
+[target.'x86_64-unknown-none']
+rustflags = [
+    "-C", "linker=lld", 
+    "-C", "relocation-model=static", 
+    "-C", "force-frame-pointers=no",
+    "-C", "link-arg=-Wl,-no-pie",
+    "-C", "link-arg=-static",
+    "-C", "link-arg=-n"
+]
+
+[[bin]]
+name = "ankh"
+path = "src/main.rs"
+
+[build-dependencies]
+cc = "1.0"

@@ -1,0 +1,5 @@
+cargo:rerun-if-changed=build.rs
+cargo:rerun-if-changed=linker.ld
+cargo:rustc-link-arg=-Tlinker.ld
+cargo:warning=Kernel entry point: 0x10162c
+cargo:warning=Could not find PVH note
