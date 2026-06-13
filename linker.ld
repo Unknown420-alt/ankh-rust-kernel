@@ -7,28 +7,38 @@ ENTRY(kernel_main)
 
 PHYSICAL_BASE = 0x100000;
 KERNEL_PHYS = 0x100000;
-KERNEL_STACK_SIZE = 16384;
+KERNEL_STACK_SIZE = 32768;  /* 32 KB kernel stack */
 KERNEL_STACK_TOP = KERNEL_PHYS + KERNEL_STACK_SIZE;
 
 PHDRS {
+    text PT_LOAD;
     note PT_NOTE;
-    load PT_LOAD;
 }
 
 SECTIONS {
-    /* Keep .note at 0x80 for PVH */
-    .note 0x80 : { KEEP(*(.note)) } :note
-
     . = KERNEL_PHYS;
-    .text : { *(.text) *(.text.*) } :load =0
-    
-    .rodata : { *(.rodata) *(.rodata.*) } :load =0
-    
-    .data : { *(.data) *(.data.*) } :load =0
-    
-    .bss : { *(.bss) *(.bss.*) *(COMMON) } :load =0
-    
-    .stack : { . = . + KERNEL_STACK_SIZE; } :load =0
 
-    /DISCARD/ : { *(.eh_frame) }
+    /* PVH note at start. Placed in its own PT_NOTE phdr for PVH boot.
+       fix_pvh_boot() in build.rs patches the entry in the note body. */
+    .pvh_note : ALIGN(4) { KEEP(*(.pvh_note)) } :text :note
+
+    .text : ALIGN(4096) { *(.text) *(.text.*) *(.boot) } :text =0
+
+    .rodata : ALIGN(4096) { *(.rodata) *(.rodata.*) } :text =0
+
+    .data : ALIGN(4096) { *(.data) *(.data.*) } :text =0
+
+    .bss : ALIGN(4096) {
+        __bss_start = .;
+        *(.bss) *(.bss.*) *(COMMON)
+        __bss_end = .;
+    } :text
+
+    .stack : ALIGN(16) {
+        __stack_start = .;
+        . = . + KERNEL_STACK_SIZE;
+        __stack_end = .;
+    } :text =0
+
+    /DISCARD/ : { *(.eh_frame) *(.note.gnu.property) *(.comment) }
 }

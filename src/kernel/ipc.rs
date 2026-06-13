@@ -285,6 +285,7 @@ pub const SIGTSTP: usize = 20;
 pub const SIGTTIN: usize = 21;
 pub const SIGTTOU: usize = 22;
 
+#[derive(Debug, Clone, Copy)]
 pub struct SignalHandler {
     pub handler: usize,
     pub mask: u32,

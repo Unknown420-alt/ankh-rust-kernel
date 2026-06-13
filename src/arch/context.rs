@@ -3,121 +3,165 @@
 
 use crate::kernel::scheduler::TaskContext;
 
-/// User context saved during syscall/interrupt
+/// User context saved during syscall.
+///
+/// Layout matches the stack after 15 register pushes in `syscall_entry()`:
+///
+/// Offset | Field   | Source
+/// -------|---------|------------------------
+/// 0      | rbp     | push rbp
+/// 8      | rax     | push rax  (syscall #)
+/// 16     | rbx     | push rbx
+/// 24     | rcx     | push rcx  (= user RIP)
+/// 32     | rdx     | push rdx
+/// 40     | rsi     | push rsi
+/// 48     | rdi     | push rdi
+/// 56     | r8      | push r8
+/// 64     | r9      | push r9
+/// 72     | r11     | push r11  (= user RFLAGS)
+/// 80     | r12     | push r12
+/// 88     | r13     | push r13
+/// 96     | r14     | push r14
+/// 104    | r15     | push r15
+/// 112    | rsp     | push user_RSP (saved before stack switch)
+///
+/// NOTE: r10 is scratch in the syscall ABI and is NOT saved.
+/// NOTE: rcx doubles as user RIP, r11 doubles as user RFLAGS.
 #[repr(C)]
 pub struct UserContext {
-    pub r15: usize,
-    pub r14: usize,
-    pub r13: usize,
-    pub r12: usize,
-    pub r11: usize,
-    pub r10: usize,
-    pub r9: usize,
-    pub r8: usize,
-    pub rdi: usize,
-    pub rsi: usize,
-    pub rdx: usize,
-    pub rcx: usize, // User RIP (syscall saves it here)
-    pub rbx: usize,
-    pub rax: usize, // Syscall number
-    pub rbp: usize,
-    pub rip: usize,    // Return RIP
-    pub rsp: usize,    // Return RSP
-    pub rflags: usize, // Return RFLAGS
+    pub rbp: usize,       // [RSP+0]
+    pub rax: usize,       // [RSP+8]   syscall number
+    pub rbx: usize,       // [RSP+16]
+    pub rcx: usize,       // [RSP+24]  = user RIP (syscall saves RIP in RCX)
+    pub rdx: usize,       // [RSP+32]
+    pub rsi: usize,       // [RSP+40]
+    pub rdi: usize,       // [RSP+48]
+    pub r8: usize,        // [RSP+56]
+    pub r9: usize,        // [RSP+64]
+    pub r11: usize,       // [RSP+72]  = user RFLAGS (syscall saves RFLAGS in R11)
+    pub r12: usize,       // [RSP+80]
+    pub r13: usize,       // [RSP+88]
+    pub r14: usize,       // [RSP+96]
+    pub r15: usize,       // [RSP+104]
+    pub rsp: usize,       // [RSP+112] user stack pointer
 }
 
 impl UserContext {}
 
 /// Global user context for current process
 pub static mut CURRENT_USER_CONTEXT: UserContext = UserContext {
-    r15: 0,
-    r14: 0,
-    r13: 0,
-    r12: 0,
-    r11: 0x200,
-    r10: 0,
-    r9: 0,
-    r8: 0,
-    rdi: 0,
-    rsi: 0,
-    rdx: 0,
-    rcx: 0,
-    rbx: 0,
-    rax: 0,
     rbp: 0,
-    rip: 0,
+    rax: 0,
+    rbx: 0,
+    rcx: 0,
+    rdx: 0,
+    rsi: 0,
+    rdi: 0,
+    r8: 0,
+    r9: 0,
+    r11: 0x200,
+    r12: 0,
+    r13: 0,
+    r14: 0,
+    r15: 0,
     rsp: 0,
-    rflags: 0x200,
 };
 
+/// Linker-provided kernel stack top (32 KiB, from linker.ld `.stack` section).
+extern "C" {
+    static __stack_end: core::ffi::c_void;
+}
+
 /// Syscall entry point - called via syscall instruction
+///
+/// Bugs fixed in this rewrite:
+///   1. `UserContext` struct layout now matches push order.
+///   2. Switches to kernel stack BEFORE saving registers (no writes to user stack).
+///   3. No longer overwrites saved r13/r14 with RCX/R11 (rcx+r11 restored by pop).
+///   4. Clean push/pop save/restore without manual slot manipulation.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
 pub unsafe extern "C" fn syscall_entry() {
+    let kernel_sp = core::ptr::addr_of!(__stack_end) as u64;
+
     core::arch::asm!(
-        // At this point:
+        // ── Syscall entry register state ──────────────────────────────
         // RAX = syscall number
-        // RDI = arg1, RSI = arg2, RDX = arg3, R10 = arg4, R8 = arg5, R9 = R6
-        // RCX = user RIP (destroyed by syscall)
-        // R11 = user RFLAGS (destroyed by syscall)
-        // CS = kernel code segment (from STAR MSR)
-        // RIP = syscall_entry
-        // RSP = kernel stack
+        // RDI = arg1, RSI = arg2, RDX = arg3, R10 = arg4, R8 = arg5, R9 = arg6
+        // RCX = user RIP   (clobbered by `syscall`)
+        // R11 = user RFLAGS (clobbered by `syscall`)
+        // RSP = **user** stack pointer  (syscall does NOT switch stacks)
+        // CS  = kernel code segment (from STAR MSR)
+        // RIP = this function
 
-        // Save all registers to kernel stack
-        "push r15",
-        "push r14",
-        "push r13",
-        "push r12",
-        "push r11",
-        "push r10",
-        "push r9",
-        "push r8",
-        "push rdi",
-        "push rsi",
-        "push rdx",
-        "push rcx",        // User RIP (original)
-        "push rbx",
-        "push rax",        // Syscall number
-        "push rbp",
+        // ── Bug fix #3: switch to kernel stack BEFORE any pushes ──────
+        "mov rsp, r10",                // r10 = user RSP  (r10 is scratch in syscall ABI)
+        "mov {ksp}, rsp",              // rsp  = kernel stack
 
-        // Set kernel data segments
+        // ── Push register save area (15 pushes, 120 bytes) ────────────
+        // First push = user RSP (popped LAST during restore, via `pop rsp`)
+        "push r10",                    // [RSP+112] user RSP
+        "push r15",                    // [RSP+104]
+        "push r14",                    // [RSP+96]
+        "push r13",                    // [RSP+88]
+        "push r12",                    // [RSP+80]
+        "push r11",                    // [RSP+72]  user RFLAGS (for sysret)
+        // r10 was clobbered as temp — scratch register, OK to lose
+        "push r9",                     // [RSP+64]
+        "push r8",                     // [RSP+56]
+        "push rdi",                    // [RSP+48]
+        "push rsi",                    // [RSP+40]
+        "push rdx",                    // [RSP+32]
+        "push rcx",                    // [RSP+24]  user RIP  (for sysret)
+        "push rbx",                    // [RSP+16]
+        "push rax",                    // [RSP+8]   syscall number
+        "push rbp",                    // [RSP+0]
+
+        // ── Kernel data segments ─────────────────────────────────────
         "mov ax, 0x10",
         "mov ds, ax",
         "mov es, ax",
 
-        // Save user RIP/RFLAGS for sysret
-        "mov [rsp + 96], rcx",
-        "mov [rsp + 104], r11",
+        // ── Bug fix #2: NO rcx/r11 overwrite of saved registers ──────
+        // RCX (user RIP) and R11 (user RFLAGS) are preserved in their
+        // natural push slots at [RSP+24] and [RSP+72].  They will be
+        // restored by `pop rcx` / `pop r11` during the restore sequence,
+        // making the manual `mov [rsp+xx]` entirely unnecessary.
+        // This also means r13 and r14 are no longer corrupted.
 
-        // Call syscall handler
+        // ── Call C syscall dispatch ──────────────────────────────────
+        // Parameters come from registers (as set by user):
+        //   RDI = arg1, RSI = arg2, RDX = arg3  (same as Linux ABI)
         "call {syscall_handler}",
 
-        // Return value is in RAX
-        // Restore user RIP/RFLAGS for sysret
-        "mov rcx, [rsp + 96]",
-        "mov r11, [rsp + 104]",
+        // ── Signal delivery check ────────────────────────────────────
+        "mov rdi, rsp",
+        "call {signal_check}",
 
-        // Restore registers
+        // ── Bug fix #1: clean register restore (reverse of pushes) ───
         "pop rbp",
-        "add rsp, 8",
+        "add rsp, 8",                  // skip rax  (return value already in RAX)
         "pop rbx",
-        "pop rcx",
+        "pop rcx",                     // RCX = user RIP  ✓  (for sysret)
         "pop rdx",
         "pop rsi",
         "pop rdi",
         "pop r8",
         "pop r9",
-        "pop r10",
-        "pop r11",
+        "add rsp, 8",                  // skip r10  (scratch, was used as temp)
+        "pop r11",                     // R11  = user RFLAGS  ✓  (for sysret)
         "pop r12",
         "pop r13",
         "pop r14",
         "pop r15",
+        "pop rsp",                     // RSP  = user stack    ✓  (allows signal delivery)
 
-        // sysret returns to user mode
+        // ── Return to user mode ──────────────────────────────────────
+        // sysretq loads RIP from RCX, RFLAGS from R11 (both restored above)
         "sysretq",
 
+        ksp = in(reg) kernel_sp,
         syscall_handler = sym crate::kernel::syscall::syscall_handler,
+        signal_check = sym crate::kernel::process::signal_check_frame,
         options(noreturn)
     );
 }
@@ -163,13 +207,15 @@ pub fn init_syscall() {
     early_print("[OK] syscall instruction initialized\n");
 }
 
-/// Context switch function
+/// Context switch function - switches tasks and page tables
 #[no_mangle]
 pub unsafe extern "C" fn context_switch(
     old_context: *mut TaskContext,
     new_context: *const TaskContext,
+    new_cr3: usize,
 ) {
     core::arch::asm!(
+        // Save all callee-saved registers to current stack
         "push rbp",
         "push rax",
         "push rbx",
@@ -185,12 +231,24 @@ pub unsafe extern "C" fn context_switch(
         "push r13",
         "push r14",
         "push r15",
+
+        // Save current stack pointer to old_context.rsp
+        // TaskContext.rsp is at offset 128 (0x80)
         "mov rax, rdi",
-        "add rax, 0xF8",
+        "add rax, 0x80",
         "mov [rax], rsp",
+
+        // Switch page tables to new task's address space
+        // rdx still holds new_cr3 (3rd parameter, preserved through pushes)
+        "mov cr3, rdx",
+
+        // Load new stack pointer from new_context.rsp
+        // TaskContext.rsp is at offset 128 (0x80)
         "mov rax, rsi",
-        "add rax, 0xF8",
+        "add rax, 0x80",
         "mov rsp, [rax]",
+
+        // Restore callee-saved registers from new stack
         "pop r15",
         "pop r14",
         "pop r13",

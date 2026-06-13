@@ -270,3 +270,8 @@ pub fn read_sector(drive: u8, lba: u64, buffer: &mut [u8; 512]) -> bool {
 pub fn write_sector(drive: u8, lba: u64, buffer: &[u8; 512]) -> bool {
     unsafe { PRIMARY_CHANNEL.write_sector(drive != 0, lba, buffer) }
 }
+
+/// Check if any disk is present
+pub fn disk_present() -> bool {
+    unsafe { PRIMARY_CHANNEL.master.present || PRIMARY_CHANNEL.slave.present }
+}

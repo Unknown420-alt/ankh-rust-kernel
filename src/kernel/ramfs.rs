@@ -93,6 +93,29 @@ impl RamFS {
         Some(self.next_inode - 1)
     }
 
+    /// Create a device node (block or character device)
+    pub fn create_dev(&mut self, name: &str, file_type: FileType, device_id: u32) -> Option<u32> {
+        let idx = self.alloc_inode()?;
+
+        let inode = INode::new(self.next_inode, file_type);
+        self.inodes[idx] = Some(inode);
+
+        if let Some(ref mut inode) = self.inodes[idx] {
+            inode.set_name(name);
+            inode.data = device_id as usize; // Store device ID
+            inode.permissions = Permissions {
+                read: true,
+                write: true,
+                execute: false,
+            };
+        }
+
+        self.next_inode += 1;
+        self.add_dir_entry(name);
+
+        Some(self.next_inode - 1)
+    }
+
     fn add_dir_entry(&mut self, name: &str) {
         if self.dir_count < RAMFS_MAX_ENTRIES {
             // Simple storage - just store static strings
@@ -197,6 +220,11 @@ pub fn create_file(name: &str, content: &[u8]) -> Option<u32> {
 
 pub fn create_dir(name: &str) -> Option<u32> {
     unsafe { RAMFS_INSTANCE.create_dir(name) }
+}
+
+/// Create a device node (block or char)
+pub fn create_dev(name: &str, file_type: FileType, device_id: u32) -> Option<u32> {
+    unsafe { RAMFS_INSTANCE.create_dev(name, file_type, device_id) }
 }
 
 pub fn read_file(inode_num: u32) -> Option<(usize, usize)> {

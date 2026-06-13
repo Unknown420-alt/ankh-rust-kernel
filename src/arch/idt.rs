@@ -18,6 +18,8 @@ pub mod exceptions {
     pub const PAGE_FAULT: u8 = 14;
     pub const FLOAT_POINT: u8 = 16;
     pub const ALIGNMENT: u8 = 17;
+    pub const MACHINE_CHECK: u8 = 18;
+    pub const SIMD: u8 = 19;
 }
 
 pub mod idt {
@@ -190,34 +192,67 @@ extern "C" fn exc_device_na() {
         crate::arch::isr::isr_no_device();
     }
 }
-extern "C" fn exc_double_fault(_: u64) {
+/// Double fault (#DF) - exception with error code, uses IST
+extern "C" fn exc_double_fault() {
     unsafe {
-        crate::arch::isr::isr_double_fault(0);
+        crate::arch::isr::isr_double_fault();
     }
 }
-extern "C" fn exc_invalid_tss(_: u64) {
+extern "C" fn exc_invalid_tss() {
     unsafe {
-        crate::arch::isr::isr_invalid_tss(0);
+        crate::arch::isr::isr_invalid_tss();
     }
 }
-extern "C" fn exc_seg_np(_: u64) {
+extern "C" fn exc_seg_np() {
     unsafe {
-        crate::arch::isr::isr_seg_np(0);
+        crate::arch::isr::isr_seg_np();
     }
 }
-extern "C" fn exc_stack_fault(_: u64) {
+extern "C" fn exc_stack_fault() {
     unsafe {
-        crate::arch::isr::isr_stack_fault(0);
+        crate::arch::isr::isr_stack_fault();
     }
 }
-extern "C" fn exc_gp_fault(_: u64) {
+extern "C" fn exc_gp_fault() {
     unsafe {
-        crate::arch::isr::isr_general_prot(0);
+        crate::arch::isr::isr_general_prot();
     }
 }
-extern "C" fn exc_page_fault(_: u64) {
+
+/// Read Control Register 2 (CR2) - contains the faulting address for page faults
+fn read_cr2() -> u64 {
+    let val: u64;
     unsafe {
-        crate::arch::isr::isr_page_fault(0);
+        core::arch::asm!("mov {0}, cr2", out(reg) val, options(nostack, preserves_flags));
+    }
+    val
+}
+
+extern "C" fn exc_page_fault() {
+    let cr2 = read_cr2();
+    unsafe {
+        crate::arch::isr::isr_page_fault(cr2);
+    }
+}
+
+extern "C" fn exc_float_point() {
+    unsafe {
+        crate::arch::isr::isr_float_point();
+    }
+}
+extern "C" fn exc_alignment_check() {
+    unsafe {
+        crate::arch::isr::isr_alignment_check();
+    }
+}
+extern "C" fn exc_machine_check() {
+    unsafe {
+        crate::arch::isr::isr_machine_check();
+    }
+}
+extern "C" fn exc_simd() {
+    unsafe {
+        crate::arch::isr::isr_simd();
     }
 }
 
@@ -267,8 +302,9 @@ pub fn init() {
             idt::IdtEntry::new(exc_invalid_op as *const () as u64, 0x08, 0);
         IDT[exceptions::DEVICE_NA as usize] =
             idt::IdtEntry::new(exc_device_na as *const () as u64, 0x08, 0);
+        // Double fault uses IST=1 (stack provided by TSS.ist1)
         IDT[exceptions::DOUBLE_FAULT as usize] =
-            idt::IdtEntry::new(exc_double_fault as *const () as u64, 0x08, 0);
+            idt::IdtEntry::new(exc_double_fault as *const () as u64, 0x08, 1);
         IDT[exceptions::INVALID_TSS as usize] =
             idt::IdtEntry::new(exc_invalid_tss as *const () as u64, 0x08, 0);
         IDT[exceptions::SEGMENT_NP as usize] =
@@ -279,6 +315,22 @@ pub fn init() {
             idt::IdtEntry::new(exc_gp_fault as *const () as u64, 0x08, 0);
         IDT[exceptions::PAGE_FAULT as usize] =
             idt::IdtEntry::new(exc_page_fault as *const () as u64, 0x08, 0);
+
+        // Map vectors 16-19 (x87 FPU, Alignment Check, Machine Check, SIMD)
+        IDT[exceptions::FLOAT_POINT as usize] =
+            idt::IdtEntry::new(exc_float_point as *const () as u64, 0x08, 0);
+        IDT[exceptions::ALIGNMENT as usize] =
+            idt::IdtEntry::new(exc_alignment_check as *const () as u64, 0x08, 0);
+        IDT[exceptions::MACHINE_CHECK as usize] =
+            idt::IdtEntry::new(exc_machine_check as *const () as u64, 0x08, 0);
+        IDT[exceptions::SIMD as usize] =
+            idt::IdtEntry::new(exc_simd as *const () as u64, 0x08, 0);
+
+        // Install IRQ handlers at PIC-remapped vectors (0x20-0x2F)
+        // PIC master: IRQ0-7 → INT 0x20-0x27, PIC slave: IRQ8-15 → INT 0x28-0x2F
+        for i in 0..16 {
+            IDT[0x20 + i] = idt::IdtEntry::new(isr_ptr(i), 0x08, 0);
+        }
 
         let idt_ptr = idt::IdtPtr {
             limit: (core::mem::size_of::<[idt::IdtEntry; 256]>() - 1) as u16,
@@ -300,7 +352,7 @@ pub fn page_fault_handler(error_code: u64, cr2: u64) {
     loop_halt();
 }
 
-fn hex64(n: u64) -> &'static str {
+pub fn hex64(n: u64) -> &'static str {
     static mut BUF: [u8; 24] = [0; 24];
     unsafe {
         if n == 0 {

@@ -8,12 +8,14 @@ pub extern "C" fn isr_timer() {
         TIMER_TICKS += 1;
         crate::kernel::time::increment_ticks();
     }
+    // Send EOI BEFORE yielding — if we yield first, the next task runs
+    // with the PIC still holding this IRQ, so timer interrupts are masked.
+    unsafe {
+        crate::arch::boot::pic::end_of_interrupt(0);
+    }
     // Yield to scheduler for preemption
     unsafe {
         crate::kernel::scheduler::SCHEDULER.yield_now();
-    }
-    unsafe {
-        crate::arch::boot::pic::end_of_interrupt(0);
     }
 }
 
@@ -163,6 +165,7 @@ pub extern "C" fn isr_breakpoint() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:BP\n");
+        loop {}
     }
 }
 #[no_mangle]
@@ -197,7 +200,7 @@ pub extern "C" fn isr_no_device() {
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_double_fault(_: u64) {
+pub extern "C" fn isr_double_fault() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:DF\n");
@@ -213,7 +216,7 @@ pub extern "C" fn isr_coprocessor() {
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_invalid_tss(_: u64) {
+pub extern "C" fn isr_invalid_tss() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:TS\n");
@@ -221,7 +224,7 @@ pub extern "C" fn isr_invalid_tss(_: u64) {
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_seg_np(_: u64) {
+pub extern "C" fn isr_seg_np() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:NP\n");
@@ -229,7 +232,7 @@ pub extern "C" fn isr_seg_np(_: u64) {
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_stack_fault(_: u64) {
+pub extern "C" fn isr_stack_fault() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:SS\n");
@@ -237,18 +240,24 @@ pub extern "C" fn isr_stack_fault(_: u64) {
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_general_prot(_: u64) {
+pub extern "C" fn isr_general_prot() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:GP\n");
         loop {}
     }
 }
+/// Page fault handler - reads CR2 (faulting address) from argument
+/// Prints the faulting address and halts
 #[no_mangle]
-pub extern "C" fn isr_page_fault(_: u64) {
+pub extern "C" fn isr_page_fault(cr2: u64) {
     unsafe {
         use crate::kernel::io::early_print;
-        early_print("EXC:PF\n");
+        use crate::kernel::io::early_print_hex;
+
+        early_print("EXC:PF at 0x");
+        early_print_hex(cr2 as usize);
+        early_print("\n");
         loop {}
     }
 }
@@ -257,10 +266,11 @@ pub extern "C" fn isr_float_point() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:MF\n");
+        loop {}
     }
 }
 #[no_mangle]
-pub extern "C" fn isr_alignment_check(_: u64) {
+pub extern "C" fn isr_alignment_check() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:AC\n");
@@ -280,5 +290,6 @@ pub extern "C" fn isr_simd() {
     unsafe {
         use crate::kernel::io::early_print;
         early_print("EXC:XF\n");
+        loop {}
     }
 }

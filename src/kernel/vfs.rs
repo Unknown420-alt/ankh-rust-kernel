@@ -166,6 +166,16 @@ pub fn init() {
     use crate::kernel::io::early_print;
     unsafe {
         VFS_INSTANCE = VFS::new();
+        
+        // Initialize disk driver
+        crate::kernel::disk::init();
+        
+        // If disk is present, create a block device entry
+        if crate::kernel::disk::disk_present() {
+            early_print("[VFS] Disk detected, creating block device\n");
+            // Create /dev/sda block device in RAMFS
+            let _ = crate::kernel::ramfs::create_dev("sda", FileType::BlockDev, 0x0800);
+        }
     }
     early_print("[OK] VFS initialized\n");
 }

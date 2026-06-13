@@ -45,7 +45,7 @@ pub unsafe fn cr3() -> u64 {
 
 #[inline]
 pub unsafe fn set_cr3(value: u64) {
-    core::arch::asm!("mov rax, cr3", in("rax") value);
+    core::arch::asm!("mov cr3, rax", in("rax") value);
 }
 
 pub struct CpuFeatures {

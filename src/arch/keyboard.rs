@@ -27,7 +27,18 @@ pub mod keyboard {
                 return;
             }
             let sc = core::ptr::read_volatile(DATA_PORT as *const u8);
-            if sc != 0xF0 {
+            // 0xF0 is the break-code prefix (key release).
+            // Read and discard the next byte (the actual scancode) too.
+            if sc == 0xF0 {
+                // Wait for next byte from the keyboard controller
+                loop {
+                    let s = core::ptr::read_volatile(STATUS_PORT as *const u8);
+                    if s & OUTPUT_BUFFER != 0 {
+                        let _ = core::ptr::read_volatile(DATA_PORT as *const u8);
+                        break;
+                    }
+                }
+            } else {
                 KEYBOARD_BUF[KEY_TAIL] = sc;
                 KEY_TAIL = (KEY_TAIL + 1) % 256;
             }
@@ -52,7 +63,7 @@ pub mod keyboard {
 
     pub fn to_ascii(code: u8) -> Option<char> {
         let c = match code {
-            0x01 => '\x1B',
+            0x01 => '\x1b',
             0x1C => '\n',
             0x0E => '\x08',
             0x0F => '\t',

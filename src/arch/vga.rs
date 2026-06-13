@@ -39,6 +39,21 @@ pub mod vga {
                 self.newline();
                 return;
             }
+            if c == '\x08' {
+                // Backspace: move cursor back and clear character
+                if self.x > 0 {
+                    self.x -= 1;
+                } else if self.y > 0 {
+                    self.y -= 1;
+                    self.x = WIDTH - 1;
+                }
+                unsafe {
+                    let off = self.y * WIDTH + self.x;
+                    let v = ((self.color as u16) << 8) | (b' ' as u16);
+                    core::ptr::write_volatile(VGA_BUFFER.add(off), v);
+                }
+                return;
+            }
             if self.x >= WIDTH {
                 self.newline();
             }

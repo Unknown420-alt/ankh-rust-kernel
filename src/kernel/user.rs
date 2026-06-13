@@ -111,25 +111,28 @@ impl UserProcess {
 
 /// Set up user page tables and return CR3 value
 /// 
-/// The kernel's VirtualMemoryManager already sets up user space mappings
-/// for 0x400000 - 0x80000000 (2GB) with USER flags. We just need to
-/// return the current CR3 value.
+/// Creates a new per-process PML4 for memory isolation between processes.
+/// Each process gets its own page table root with kernel mappings copied
+/// and user space mappings unique to that process.
 pub fn setup_user_page_tables(entry: usize, stack_top: usize) -> usize {
-    // Get current CR3 - kernel already has user space mappings set up
-    let cr3 = unsafe { crate::arch::cpu::cr3() } as usize;
+    // Get kernel's current CR3 to copy kernel mappings
+    let kernel_cr3 = unsafe { crate::arch::cpu::cr3() } as usize;
     
-    crate::kernel::io::early_print("[EXEC] Using CR3: ");
-    crate::kernel::io::early_print_hex(cr3);
+    // Create a new per-process PML4
+    let new_cr3 = crate::kernel::paging::create_process_pml4(kernel_cr3);
+    
+    if new_cr3 == 0 {
+        // Fall back to kernel page tables if allocation fails
+        crate::kernel::io::early_print("[EXEC] WARNING: Failed to create per-process PML4, using kernel\n");
+        return kernel_cr3;
+    }
+    
+    crate::kernel::io::early_print("[EXEC] Using per-process CR3: ");
+    crate::kernel::io::early_print_hex(new_cr3);
     crate::kernel::io::early_print("\n");
     
-    // The kernel paging is already set up with:
-    // - Identity mapping for first 8MB (kernel)
-    // - User space mapping at 0x400000 - 0x80000000 (2GB)
-    // This is sufficient for running user programs
+    // For now, user space is identity-mapped similar to kernel setup
+    // In a full implementation, we'd map the ELF segments here
     
-    // Entry and stack should be in the mapped ranges:
-    // - Entry typically at 0x400000+
-    // - Stack at 0x7FFF_E000 (within user space)
-    
-    cr3
+    new_cr3
 }

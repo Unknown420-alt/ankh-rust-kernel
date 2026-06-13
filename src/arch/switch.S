@@ -4,7 +4,7 @@
 .section .text
 
 /// Switch from old task to new task
-/// Args: rdi = pointer to old context, rsi = pointer to new context
+/// Args: rdi = pointer to old context, rsi = pointer to new context, rdx = new CR3 value
 /// Returns: nothing
 .global context_switch
 .type context_switch, @function
@@ -22,6 +22,10 @@ context_switch:
     
     # Load new RSP from new context
     movq (%rsi), %rsp
+    
+    # Switch CR3 for new process's page tables
+    # rdx contains the new CR3 value (passed from scheduler)
+    movq %rdx, %cr3
     
     # Restore all callee-saved registers
     popq %r15

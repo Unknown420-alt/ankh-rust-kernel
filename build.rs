@@ -3,7 +3,7 @@ fn main() {
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rustc-link-arg=-Tlinker.ld");
 
-    // This runs after compilation
+    // Patch the PVH note entry in the built kernel ELF
     fix_pvh_boot();
 }
 

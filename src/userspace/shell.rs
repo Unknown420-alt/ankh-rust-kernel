@@ -134,6 +134,11 @@ pub mod shell {
                 }
             }
 
+            if cmd_str == "cd" {
+                self.cmd_cd("");
+                return;
+            }
+
             if cmd_str.starts_with("cd ") {
                 let path = &cmd_str[3..];
                 self.cmd_cd(path);
@@ -170,6 +175,12 @@ pub mod shell {
                 return;
             }
 
+            if cmd_str.starts_with("kill ") {
+                let pid_str = &cmd_str[5..];
+                self.cmd_kill(pid_str);
+                return;
+            }
+
             match cmd_str {
                 "help" => self.cmd_help(),
                 "ls" => self.cmd_ls(),
@@ -184,6 +195,7 @@ pub mod shell {
                 "mem" => self.cmd_mem(),
                 "uptime" => self.cmd_uptime(),
                 "halt" => self.cmd_halt(),
+                "ps" => self.cmd_ps(),
                 _ => {
                     self.print("Unknown command: ");
                     self.println(cmd_str);
@@ -219,6 +231,8 @@ pub mod shell {
             self.println("  exit     - Exit shell");
             self.println("  reboot   - Reboot system");
             self.println("  halt     - Halt system");
+            self.println("  ps       - List processes");
+            self.println("  kill <pid> - Kill a process");
             self.println("  cmd1 | cmd2 - Pipe output of cmd1 to cmd2");
         }
 
@@ -241,8 +255,20 @@ pub mod shell {
             }
         }
 
+        fn get_cwd_str(&self) -> &str {
+            let mut len = 0;
+            while len < 64 && self.cwd[len] != 0 {
+                len += 1;
+            }
+            if len == 0 {
+                return "/";
+            }
+            unsafe { core::str::from_utf8_unchecked(&self.cwd[..len]) }
+        }
+
         fn cmd_pwd(&self) {
-            self.println("/");
+            let cwd = self.get_cwd_str();
+            self.println(cwd);
         }
 
         fn cmd_date(&self) {
@@ -277,6 +303,56 @@ pub mod shell {
                 unsafe {
                     core::arch::asm!("hlt");
                 }
+            }
+        }
+
+        fn cmd_ps(&self) {
+            self.println("PID  STATE    NAME");
+            for i in 0..crate::kernel::process::MAX_PROCESSES {
+                if let Some(p) = crate::kernel::process::get_process_by_index(i) {
+                    let pid_str = u64_to_str(p.pid as u64);
+                    let state_str = match p.state {
+                        crate::kernel::process::ProcessState::Running => "RUNNING",
+                        crate::kernel::process::ProcessState::Sleeping => "SLEEP",
+                        crate::kernel::process::ProcessState::Stopped => "STOP",
+                        crate::kernel::process::ProcessState::Zombie => "ZOMBIE",
+                        crate::kernel::process::ProcessState::Created => "CREATED",
+                    };
+                    let name_len = p.name.iter().position(|&c| c == 0).unwrap_or(64);
+                    let name_str = unsafe { core::str::from_utf8_unchecked(&p.name[..name_len]) };
+
+                    self.print(pid_str);
+                    self.print("    ");
+                    self.print(state_str);
+                    self.print("  ");
+                    self.println(name_str);
+                }
+            }
+        }
+
+        fn cmd_kill(&self, pid_str: &str) {
+            // Parse PID from string
+            let mut pid: u32 = 0;
+            for c in pid_str.bytes() {
+                if c < b'0' || c > b'9' {
+                    break;
+                }
+                pid = pid * 10 + (c - b'0') as u32;
+            }
+
+            if pid == 0 && pid_str != "0" {
+                self.println("kill: invalid PID");
+                return;
+            }
+
+            if crate::kernel::process::kill_process(pid, 9) {
+                self.print("Process ");
+                self.print(u64_to_str(pid as u64));
+                self.println(" terminated");
+            } else {
+                self.print("kill: no such process (PID ");
+                self.print(u64_to_str(pid as u64));
+                self.println(")");
             }
         }
 
@@ -315,34 +391,174 @@ pub mod shell {
             self.println(" seconds");
         }
 
+        fn cd_parent(&mut self) {
+            // Copy cwd to stack to avoid borrow conflict
+            let mut cur_buf = [0u8; 64];
+            let mut cur_len = 0;
+            while cur_len < 64 && self.cwd[cur_len] != 0 {
+                cur_buf[cur_len] = self.cwd[cur_len];
+                cur_len += 1;
+            }
+            if cur_len == 0 || (cur_len == 1 && cur_buf[0] == b'/') {
+                return; // Already at root
+            }
+            let cur_str = unsafe { core::str::from_utf8_unchecked(&cur_buf[..cur_len]) };
+            // Strip trailing slash then find parent
+            let trimmed = cur_str.trim_end_matches('/');
+            if let Some(pos) = trimmed.rfind('/') {
+                let parent = if pos == 0 { "/" } else { &trimmed[..pos] };
+                let len = parent.len().min(63);
+                self.cwd[..len].copy_from_slice(parent.as_bytes());
+                self.cwd[len] = 0;
+                // Update inode for parent directory
+                let parent_name = if parent == "/" {
+                    ""
+                } else {
+                    parent.trim_start_matches('/')
+                };
+                self.cwd_inode = if parent_name.is_empty() {
+                    0
+                } else {
+                    crate::kernel::ramfs::find_file(parent_name)
+                        .map(|i| i.inode_num)
+                        .unwrap_or(0)
+                };
+            } else {
+                self.cwd[0] = b'/';
+                self.cwd[1] = 0;
+                self.cwd_inode = 0;
+            }
+        }
+
         fn cmd_cd(&mut self, path: &str) {
-            if path.is_empty() {
+            // Trim whitespace and trailing slashes
+            let path = path.trim().trim_end_matches('/');
+
+            // No args or root → go to root
+            if path.is_empty() || path == "/" {
                 self.cwd[0] = b'/';
                 self.cwd[1] = 0;
                 self.cwd_inode = 0;
                 return;
             }
 
+            // Parent directory
             if path == ".." {
-                self.cwd[0] = b'/';
-                self.cwd[1] = 0;
-                self.cwd_inode = 0;
+                self.cd_parent();
                 return;
             }
 
-            if path == "/" {
-                self.cwd[0] = b'/';
-                self.cwd[1] = 0;
-                self.cwd_inode = 0;
+            // Determine the name to look up in ramfs
+            let lookup = if path.starts_with('/') {
+                &path[1..]
+            } else {
+                path
+            };
+
+            // Handle ".." deeper in the path
+            if lookup == ".." {
+                self.cd_parent();
                 return;
             }
 
-            let len = path.len().min(62);
-            self.cwd[0] = b'/';
-            for i in 0..len {
-                self.cwd[i + 1] = path.as_bytes()[i];
+            // Look up the name
+            match crate::kernel::ramfs::find_file(lookup) {
+                Some(inode) => {
+                    // Verify it's a directory
+                    if inode.file_type != crate::kernel::vfs::FileType::Directory {
+                        self.print("cd: '");
+                        self.print(path);
+                        self.println("': Not a directory");
+                        return;
+                    }
+
+                    // Build the new cwd display path
+                    if path.starts_with('/') {
+                        // Absolute path: use as-is (normalized)
+                        let display = path;
+                        let len = display.len().min(63);
+                        self.cwd[..len].copy_from_slice(&display.as_bytes()[..len]);
+                        self.cwd[len] = 0;
+                    } else {
+                        // Relative path: resolve from current cwd
+                        // Copy to stack first to avoid borrow conflict
+                        let mut cur_buf = [0u8; 64];
+                        let mut cur_len = 0;
+                        while cur_len < 64 && self.cwd[cur_len] != 0 {
+                            cur_buf[cur_len] = self.cwd[cur_len];
+                            cur_len += 1;
+                        }
+                        if cur_len == 0 || (cur_len == 1 && cur_buf[0] == b'/') {
+                            self.cwd[0] = b'/';
+                            let len = lookup.len().min(62);
+                            self.cwd[1..=len].copy_from_slice(&lookup.as_bytes()[..len]);
+                            self.cwd[len + 1] = 0;
+                        } else {
+                            self.cwd[..cur_len].copy_from_slice(&cur_buf[..cur_len]);
+                            self.cwd[cur_len] = b'/';
+                            let remaining = 63 - cur_len - 1;
+                            let len = lookup.len().min(remaining);
+                            self.cwd[cur_len + 1..cur_len + 1 + len]
+                                .copy_from_slice(&lookup.as_bytes()[..len]);
+                            self.cwd[cur_len + 1 + len] = 0;
+                        }
+                    }
+
+                    self.cwd_inode = inode.inode_num;
+                }
+                None => {
+                    self.print("cd: '");
+                    self.print(path);
+                    self.println("': No such file or directory");
+                }
             }
-            self.cwd[len + 1] = 0;
+        }
+
+        /// Split a path into (parent_dir, name)
+        /// e.g., "/dir/file" -> ("/dir", "file")
+        /// e.g., "/dir" -> ("/", "dir")
+        /// e.g., "file" -> ("", "file")
+        fn split_path<'a>(&self, path: &'a str) -> (&'a str, &'a str) {
+            let trimmed = path.trim_end_matches('/');
+            if trimmed.is_empty() || trimmed == "/" {
+                return ("/", "");
+            }
+            if let Some(pos) = trimmed.rfind('/') {
+                let parent = if pos == 0 { "/" } else { &trimmed[..pos] };
+                let name = &trimmed[pos + 1..];
+                (parent, name)
+            } else {
+                ("", trimmed)
+            }
+        }
+
+        /// Check if a parent directory exists for path validation.
+        /// Returns Ok(()) if parent exists and is a directory.
+        /// RAMFS root dirs are stored without leading '/', so we check both.
+        fn check_parent_dir(&self, parent: &str) -> Result<(), &'static str> {
+            if parent.is_empty() || parent == "/" {
+                return Ok(()); // root always exists
+            }
+            // Try exact name first
+            if let Some(inode) = crate::kernel::ramfs::find_file(parent) {
+                if inode.file_type == crate::kernel::vfs::FileType::Directory {
+                    return Ok(());
+                } else {
+                    return Err("Not a directory");
+                }
+            }
+            // Try without leading '/' (for init-created dirs like "bin", "tmp")
+            if parent.starts_with('/') {
+                let stripped = &parent[1..];
+                if let Some(inode) = crate::kernel::ramfs::find_file(stripped) {
+                    if inode.file_type == crate::kernel::vfs::FileType::Directory {
+                        return Ok(());
+                    } else {
+                        return Err("Not a directory");
+                    }
+                }
+            }
+            Err("No such file or directory")
         }
 
         fn cmd_mkdir(&self, path: &str) {
@@ -350,17 +566,39 @@ pub mod shell {
                 self.println("mkdir: missing operand");
                 return;
             }
+            let trimmed = path.trim_end_matches('/');
+            if trimmed.is_empty() || trimmed == "/" {
+                self.println("mkdir: cannot create directory '/': File exists");
+                return;
+            }
+
+            // Check if path already exists
+            if crate::kernel::ramfs::find_file(trimmed).is_some() {
+                self.print("mkdir: cannot create directory '");
+                self.print(path);
+                self.println("': File exists");
+                return;
+            }
+
+            // Validate parent directory exists
+            let (parent, _name) = self.split_path(trimmed);
+            if let Err(e) = self.check_parent_dir(parent) {
+                self.print("mkdir: cannot create directory '");
+                self.print(path);
+                self.print("': ");
+                self.println(e);
+                return;
+            }
+
             // Create directory in RAMFS
-            match crate::kernel::ramfs::create_dir(path) {
+            match crate::kernel::ramfs::create_dir(trimmed) {
                 Some(_) => {
-                    self.print("mkdir: created directory '");
-                    self.print(path);
-                    self.println("'");
+                    /* success, silent by convention */
                 }
                 None => {
-                    self.print("mkdir: failed to create directory '");
+                    self.print("mkdir: cannot create directory '");
                     self.print(path);
-                    self.println("'");
+                    self.println("': No space left or resource busy");
                 }
             }
         }
@@ -370,17 +608,36 @@ pub mod shell {
                 self.println("touch: missing operand");
                 return;
             }
+            let trimmed = path.trim_end_matches('/');
+            if trimmed.is_empty() || trimmed == "/" {
+                self.println("touch: cannot touch '/': Is a directory");
+                return;
+            }
+
+            // Check if file already exists (skip creation, like real touch)
+            if crate::kernel::ramfs::find_file(trimmed).is_some() {
+                return; /* exists already, no-op (like touch) */
+            }
+
+            // Validate parent directory exists
+            let (parent, _name) = self.split_path(trimmed);
+            if let Err(e) = self.check_parent_dir(parent) {
+                self.print("touch: cannot touch '");
+                self.print(path);
+                self.print("': ");
+                self.println(e);
+                return;
+            }
+
             // Create file in RAMFS with empty content
-            match crate::kernel::ramfs::create_file(path, b"") {
+            match crate::kernel::ramfs::create_file(trimmed, b"") {
                 Some(_) => {
-                    self.print("touch: created file '");
-                    self.print(path);
-                    self.println("'");
+                    /* success, silent by convention */
                 }
                 None => {
-                    self.print("touch: failed to create file '");
+                    self.print("touch: cannot touch '");
                     self.print(path);
-                    self.println("'");
+                    self.println("': No space left or resource busy");
                 }
             }
         }
@@ -406,29 +663,25 @@ pub mod shell {
                 return;
             }
 
+            // Check if path is a directory
+            if let Some(inode) = crate::kernel::ramfs::find_file(path) {
+                if inode.file_type == crate::kernel::vfs::FileType::Directory {
+                    self.print("cat: ");
+                    self.print(path);
+                    self.println(": Is a directory");
+                    return;
+                }
+            }
+
             // Try to read file from RAMFS
             if let Some((start, end)) = crate::kernel::ramfs::read_file_by_name(path) {
                 if let Some(data) = crate::kernel::ramfs::get_file_data(start, end) {
-                    // Print the file content
-                    let mut i = 0;
-                    while i < data.len() {
-                        let c = data[i];
-                        if c == b'\n' {
-                            self.buf[self.buf_pos] = 0;
-                            self.println(
-                                core::str::from_utf8(&self.buf[..self.buf_pos]).unwrap_or(""),
-                            );
-                            self.buf_pos = 0;
-                        } else if self.buf_pos < self.buf.len() - 1 {
-                            self.buf[self.buf_pos] = c;
-                            self.buf_pos += 1;
-                        }
-                        i += 1;
-                    }
-                    // Print any remaining buffer
-                    if self.buf_pos > 0 {
-                        self.buf[self.buf_pos] = 0;
-                        self.println(core::str::from_utf8(&self.buf[..self.buf_pos]).unwrap_or(""));
+                    // Print the file content as a string
+                    let content = core::str::from_utf8(data).unwrap_or("<binary data>");
+                    self.print(content);
+                    // Add trailing newline if file doesn't end with one
+                    if !content.is_empty() && !content.ends_with('\n') {
+                        self.print("\n");
                     }
                     return;
                 }
@@ -436,7 +689,7 @@ pub mod shell {
 
             self.print("cat: ");
             self.print(path);
-            self.println(": No such file or unable to read");
+            self.println(": No such file");
         }
 
         fn cmd_exec(&self, path: &str) {
@@ -461,12 +714,9 @@ pub mod shell {
                 crate::kernel::syscall::do_execve(path_buf.as_ptr(), argv.as_ptr(), envp.as_ptr())
             };
 
-            if result == 0 {
-                self.println("exec: program started (in full impl, would switch to user mode)");
-            } else {
-                self.print("exec: failed with code ");
-                self.println(u64_to_str(result as u64));
-            }
+            // do_execve only returns on error (success enters user mode via enter_user_mode which never returns)
+            self.print("exec: failed with code ");
+            self.println(u64_to_str(result as u64));
         }
 
         // ===== PIPE SUPPORT FUNCTIONS =====
@@ -532,28 +782,23 @@ pub mod shell {
         fn execute_and_capture(&mut self, cmd: &str) {
             // Check for echo command and capture its output
             if cmd.starts_with("echo ") {
-                // Find the end of echo message (before | if present)
-                let mut echo_end = self.buf_pos;
-                for i in 5..self.buf_pos {
-                    if self.buf[i] == b'|' {
-                        echo_end = i;
-                        break;
-                    }
-                }
-
-                let len = (echo_end - 5).min(255);
-                if len > 0 {
-                    self.pipe_buf[..len].copy_from_slice(&self.buf[5..5 + len]);
-                    self.pipe_len = len;
-                }
+                let msg = &cmd[5..];
+                let len = msg.len().min(255);
+                self.pipe_buf[..len].copy_from_slice(msg.as_bytes());
+                self.pipe_len = len;
                 return;
             }
 
             // pwd command
             if cmd == "pwd" {
-                let s = "/";
-                let len = s.len().min(255);
-                self.pipe_buf[..len].copy_from_slice(s.as_bytes());
+                let mut cwd_buf = [0u8; 64];
+                let mut cwd_len = 0;
+                while cwd_len < 64 && self.cwd[cwd_len] != 0 {
+                    cwd_buf[cwd_len] = self.cwd[cwd_len];
+                    cwd_len += 1;
+                }
+                let len = cwd_len.min(255);
+                self.pipe_buf[..len].copy_from_slice(&cwd_buf[..len]);
                 self.pipe_len = len;
                 return;
             }
@@ -597,6 +842,48 @@ pub mod shell {
                 }
             }
 
+            // version command
+            if cmd == "version" || cmd == "ver" {
+                let ver = "ANKH OS v0.1.0";
+                let len = ver.len().min(255);
+                self.pipe_buf[..len].copy_from_slice(ver.as_bytes());
+                self.pipe_len = len;
+                return;
+            }
+
+            // cpu command - gather detected features
+            if cmd == "cpu" {
+                let f = crate::arch::cpu::CpuFeatures::detect();
+                let mut out_pos = 0;
+                let mut out = [0u8; 256];
+                if f.has_tsc { let s = b"TSC "; for &b in s { if out_pos < 255 { out[out_pos] = b; out_pos += 1; } } }
+                if f.has_apic { let s = b"APIC "; for &b in s { if out_pos < 255 { out[out_pos] = b; out_pos += 1; } } }
+                if f.has_sse { let s = b"SSE "; for &b in s { if out_pos < 255 { out[out_pos] = b; out_pos += 1; } } }
+                if f.has_avx { let s = b"AVX "; for &b in s { if out_pos < 255 { out[out_pos] = b; out_pos += 1; } } }
+                let len = out_pos.min(255);
+                self.pipe_buf[..len].copy_from_slice(&out[..len]);
+                self.pipe_len = len;
+                return;
+            }
+
+            // mem command
+            if cmd == "mem" {
+                let s = "Memory: 256MB (simulated)";
+                let len = s.len().min(255);
+                self.pipe_buf[..len].copy_from_slice(s.as_bytes());
+                self.pipe_len = len;
+                return;
+            }
+
+            // help command
+            if cmd == "help" {
+                let s = "ANKH OS Commands: help ls cd pwd mkdir touch cat exec run date clear echo version cpu mem uptime exit reboot halt";
+                let len = s.len().min(255);
+                self.pipe_buf[..len].copy_from_slice(s.as_bytes());
+                self.pipe_len = len;
+                return;
+            }
+
             // Default: empty output
             self.pipe_len = 0;
         }
@@ -605,11 +892,10 @@ pub mod shell {
             // Execute right command with the captured input
 
             if cmd == "cat" {
-                // cat with input - just print the input
+                // cat with no file arg - print the piped input
                 if let Ok(s) = core::str::from_utf8(input) {
                     self.println(s);
                 } else {
-                    // Print as bytes if not valid utf8
                     for &b in input {
                         if b != 0 {
                             unsafe {
@@ -624,19 +910,18 @@ pub mod shell {
             }
 
             if cmd.starts_with("cat ") {
-                // cat with file argument - still try to show input first
+                // cat with file argument - show piped input first, then read file
                 if !input.is_empty() {
                     if let Ok(s) = core::str::from_utf8(input) {
                         self.println(s);
                     }
                 }
-                // Then try the file
                 let path = &cmd[4..];
                 self.cmd_cat(path);
                 return;
             }
 
-            // For echo with piped input
+            // For echo with piped input: display the input
             if cmd == "echo" || cmd.starts_with("echo ") {
                 if !input.is_empty() {
                     if let Ok(s) = core::str::from_utf8(input) {
@@ -646,7 +931,38 @@ pub mod shell {
                 return;
             }
 
-            // Default: just execute the command normally
+            // version/ver with piped input
+            if cmd == "version" || cmd == "ver" {
+                if !input.is_empty() {
+                    if let Ok(s) = core::str::from_utf8(input) {
+                        self.print(s.trim());
+                        self.print(" ");
+                    }
+                }
+                self.cmd_version();
+                return;
+            }
+
+            // cpu with piped input
+            if cmd == "cpu" {
+                if !input.is_empty() {
+                    if let Ok(s) = core::str::from_utf8(input) {
+                        self.print(s.trim());
+                        self.print(" ");
+                    }
+                }
+                self.cmd_cpu();
+                return;
+            }
+
+            // For ls or other display commands, show piped input then execute
+            if !input.is_empty() && (cmd == "ls" || cmd == "help") {
+                if let Ok(s) = core::str::from_utf8(input) {
+                    self.println(s.trim());
+                }
+            }
+
+            // Default: execute the command normally
             self.execute_command(cmd);
         }
 
@@ -665,10 +981,13 @@ pub mod shell {
                 "mem" => self.cmd_mem(),
                 "uptime" => self.cmd_uptime(),
                 "halt" => self.cmd_halt(),
+                "ps" => self.cmd_ps(),
                 _ => {
                     self.print("Unknown command: ");
                     self.println(cmd);
                 }
+        }
+    }
     }
 
     impl Default for Shell {
@@ -677,3 +996,4 @@ pub mod shell {
         }
     }
 }
+

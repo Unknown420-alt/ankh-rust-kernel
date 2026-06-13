@@ -4,16 +4,19 @@ pub mod capability;
 pub mod device;
 pub mod disk;
 pub mod elf;
+pub mod gpu_cmd;
 pub mod heap;
 pub mod io;
 pub mod ipc;
 pub mod memory;
+pub mod memory_tiers;
 pub mod net;
 pub mod paging;
 pub mod process;
 pub mod ramfs;
 pub mod scheduler;
 pub mod syscall;
+pub mod syscall_ai;
 pub mod user;
 pub mod vfs;
 
@@ -33,6 +36,8 @@ pub mod cap {
 }
 
 pub mod time;
+
+
 
 pub mod driver {
     pub trait Driver {
@@ -56,6 +61,17 @@ pub mod debug {
                 s.write_string(args);
             }
         }
+    }
+
+    /// Print tier-pool allocation statistics to the serial port.
+    /// Call this from the kernel's info/report path.
+    pub fn print_tier_info() {
+        unsafe {
+            if let Some(ref mut s) = SerialPort::new(COM1_PORT) {
+                s.write_string("Tier pools:\n");
+            }
+        }
+        crate::kernel::memory_tiers::print_tier_info();
     }
 }
 

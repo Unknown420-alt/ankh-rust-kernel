@@ -1,6 +1,7 @@
 //! Virtual Memory / Paging
 
 use core::ops::BitOr;
+use crate::kernel::heap::kfree;
 
 /// Page table entry flags
 #[derive(Clone, Copy)]
@@ -61,6 +62,10 @@ impl PageTableEntry {
 
     pub fn address(&self) -> usize {
         (self.bits & 0x000FFFFFFFFFF000) as usize
+    }
+
+    pub fn is_huge(&self) -> bool {
+        self.bits & 0x80 != 0
     }
 
     pub fn write(&mut self, entry: PageTableEntry) {
@@ -206,4 +211,94 @@ impl VirtualMemoryManager {
     pub fn pml4_phys(&self) -> usize {
         self.pml4_phys
     }
+}
+
+/// Create a new PML4 for a user process
+/// 
+/// Each process needs its own page table root with:
+/// - Kernel space mappings (copy from kernel PML4)
+/// - User space mappings (unique per process)
+pub fn create_process_pml4(kernel_pml4_phys: usize) -> usize {
+    // Allocate page for PML4
+    let pml4_virt = crate::kernel::heap::kmalloc(4096) as usize;
+    
+    if pml4_virt == 0 {
+        return 0; // Allocation failed
+    }
+    
+    unsafe {
+        // Zero the PML4
+        let pml4 = &mut *(pml4_virt as *mut PageTable);
+        for entry in &mut pml4.entries {
+            *entry = PageTableEntry { bits: 0 };
+        }
+        
+        // Get kernel's PML4 to copy kernel mappings from
+        let kernel_pml4 = &*(kernel_pml4_phys as *const PageTable);
+        
+        // Copy kernel space entries (PML4[0]) - identity mapping for kernel
+        // Use immutable access to read kernel PML4 entry
+        pml4.entry(0).write(PageTableEntry::new(
+            kernel_pml4.entries[0].address(),
+            PteFlags::PRESENT | PteFlags::WRITABLE,
+        ));
+        
+        // Create new user space mapping (PML4[256])
+        // We'll map user space dynamically when process loads ELF
+        // For now, just mark the entry as present with a placeholder
+        
+        crate::kernel::io::early_print("[PAGING] Created process PML4: ");
+        crate::kernel::io::early_print_hex(pml4_virt);
+        crate::kernel::io::early_print("\n");
+        
+        pml4_virt
+    }
+}
+
+/// Destroy a per-process PML4 and free its allocated page table pages.
+///
+/// Walks the page tables starting at `cr3` (virtual address of the PML4),
+/// freeing any non-kernel page table pages that were allocated for this
+/// process, then frees the PML4 page itself.
+///
+/// # Safety
+/// - `cr3` must be a valid kmalloc'd PML4 page (as returned by `create_process_pml4`)
+/// - No other task may be using this PML4
+/// - The kernel shared entries (index 0) are NOT freed
+pub unsafe fn destroy_process_pml4(cr3: usize) {
+    if cr3 == 0 {
+        return;
+    }
+
+    // Read the process PML4 to find user page directory pages
+    let pml4 = &*(cr3 as *const PageTable);
+
+    // Walk PML4 entries beyond the kernel identity entry (index 0)
+    // Index 256 = user space.  Any page-table pages allocated at user
+    // indices should be freed.  With current 2 MB huge pages there are
+    // no sub-page-tables to walk, but we handle the general case.
+    for i in 1..512 {
+        let entry = pml4.entries[i];
+        if entry.is_present() {
+            let addr = entry.address();
+            // Skip kernel-shared entries (identity-mapped first 4 GB etc.).
+            // Free pages that were allocated via kmalloc for per-process
+            // page tables.  Currently we only map user space at index 256
+            // using huge pages, so there are no deeper tables to free.
+            if !entry.is_huge() {
+                // Non-huge entry → it points to a page-directory-pointer
+                // table page that was allocated; free it.
+                if addr >= 0x400000 && addr < 0x1000000 {
+                    kfree(addr as *mut u8);
+                }
+            }
+        }
+    }
+
+    // Free the PML4 page itself (kmalloc'd by create_process_pml4)
+    kfree(cr3 as *mut u8);
+
+    crate::kernel::io::early_print("[PAGING] Destroyed process PML4: ");
+    crate::kernel::io::early_print_hex(cr3);
+    crate::kernel::io::early_print("\n");
 }

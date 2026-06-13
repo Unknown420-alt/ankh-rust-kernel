@@ -1,8 +1,40 @@
 //! Process Management for ANKH Kernel
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use crate::kernel::ipc::SignalHandler;
 
 pub const MAX_PROCESSES: usize = 256;
+
+/// Default signal actions
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SigAction {
+    Terminate,
+    Stop,
+    Continue,
+    Ignore,
+    Core,
+}
+
+/// Determine default action for a signal number
+pub const fn default_sig_action(sig: usize) -> SigAction {
+    match sig {
+        1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 30 | 31 => SigAction::Terminate,
+        9 => SigAction::Terminate,  // SIGKILL - cannot be caught/blocked
+        17 => SigAction::Ignore,    // SIGCHLD
+        18 => SigAction::Continue,  // SIGCONT
+        19 => SigAction::Stop,      // SIGSTOP - cannot be caught/blocked
+        20 | 21 | 22 => SigAction::Stop,  // SIGTSTP, SIGTTIN, SIGTTOU
+        23 | 24 | 25 | 26 | 27 | 28 | 29 => SigAction::Terminate,
+        _ => SigAction::Terminate,
+    }
+}
+
+/// Bit index for each signal in pending/mask bitfields
+pub const fn sig_bit(sig: usize) -> u32 {
+    1u32 << (sig - 1)
+}
+
+pub const SIG_HANDLER_COUNT: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProcessState {
@@ -31,6 +63,16 @@ pub struct Process {
     pub name: [u8; 64],
     // Capability table for this process - enables delegation
     pub cap_namespace_id: u32,
+    // Physical address of this process's PML4 (page table root)
+    // 0 means use kernel's default page tables
+    pub pml4_phys: usize,
+    // Signal handling (POSIX compatibility layer)
+    pub signal_handlers: [SignalHandler; SIG_HANDLER_COUNT],
+    pub signal_mask: u32,
+    pub pending_signals: u32,
+    // Saved user context for signal handler sigreturn
+    pub signal_frame_rip: usize,
+    pub signal_frame_rsp: usize,
 }
 
 impl Process {
@@ -52,6 +94,14 @@ impl Process {
             name: [0u8; 64],
             // Each process gets its own capability namespace
             cap_namespace_id: pid,
+            // Default to kernel page tables (0 = use kernel PML4)
+            pml4_phys: 0,
+            // Signal handling initialised to defaults
+            signal_handlers: [SignalHandler::new(); SIG_HANDLER_COUNT],
+            signal_mask: 0,
+            pending_signals: 0,
+            signal_frame_rip: 0,
+            signal_frame_rsp: 0,
         };
 
         p.cwd[0] = b'/';
@@ -82,17 +132,18 @@ impl Process {
     }
 }
 
-pub static mut NEXT_PID: AtomicU32 = AtomicU32::new(1);
+pub static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+pub static CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 pub static mut PROCESSES: [Option<Process>; MAX_PROCESSES] = [None; MAX_PROCESSES];
 
-pub fn create_process(name: &str) -> Option<usize> {
+pub fn create_process(name: &str) -> Option<u32> {
     unsafe {
         let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
 
         for i in 0..MAX_PROCESSES {
             if PROCESSES[i].is_none() {
                 PROCESSES[i] = Some(Process::new(pid, 0, name));
-                return Some(i);
+                return Some(pid);
             }
         }
     }
@@ -149,11 +200,56 @@ pub fn kill_process(pid: u32, signal: i32) -> bool {
     if let Some(p) = get_process_mut(pid) {
         match signal {
             9 => {
+                // SIGKILL: immediate termination, cannot be caught/blocked
                 p.set_state(ProcessState::Zombie);
+                cleanup_process(pid);
+                return true;
+            }
+            19 => {
+                // SIGSTOP: immediate stop, cannot be caught/blocked
+                p.set_state(ProcessState::Stopped);
                 return true;
             }
             _ => {
-                p.set_state(ProcessState::Stopped);
+                // Other signals: queue via notification system
+                let sig = signal as usize;
+                if sig >= 1 && sig < SIG_HANDLER_COUNT {
+                    // Check if signal is masked
+                    if p.signal_mask & sig_bit(sig) == 0 {
+                        // Copy handler (behind mutable ref)
+                        let handler = p.signal_handlers[sig];
+                        if handler.handler == crate::kernel::ipc::SIG_IGN {
+                            return true;  // Ignored
+                        }
+                        // Check if there is a user handler
+                        if handler.handler > crate::kernel::ipc::SIG_IGN {
+                            // User handler registered — set pending, will be delivered on return to userspace
+                            p.pending_signals |= sig_bit(sig);
+                            return true;
+                        }
+                    } else {
+                        // Signal is masked — mark as pending
+                        p.pending_signals |= sig_bit(sig);
+                        return true;
+                    }
+                }
+                // Default action for unhandled signals
+                let action = default_sig_action(signal as usize);
+                match action {
+                    SigAction::Terminate | SigAction::Core => {
+                        p.set_state(ProcessState::Zombie);
+                        cleanup_process(pid);
+                    }
+                    SigAction::Stop => {
+                        p.set_state(ProcessState::Stopped);
+                    }
+                    SigAction::Continue => {
+                        p.set_state(ProcessState::Running);
+                    }
+                    SigAction::Ignore => {
+                        // Nothing to do
+                    }
+                }
                 return true;
             }
         }
@@ -161,7 +257,199 @@ pub fn kill_process(pid: u32, signal: i32) -> bool {
     false
 }
 
+/// Signal frame on the user stack for signal delivery.
+/// Laid out so the handler's return address points to a trampoline
+/// that calls SYS_SIGRETURN to restore the original context.
+#[repr(C)]
+pub struct SigFrame {
+    pub sig_num: u32,
+    pub _pad: u32,
+    pub saved_rip: usize,
+    pub saved_rsp: usize,
+}
+
+/// x86_64 trampoline: mov eax, 78 (SYS_SIGRETURN); syscall
+pub const SIGRETURN_TRAMPOLINE: [u8; 7] = [0xb8, 0x4e, 0x00, 0x00, 0x00, 0x0f, 0x05];
+
+/// Check for pending signals and deliver user-handler signals by setting up
+/// a signal frame on the user's stack. Also applies any pending sigreturn restores.
+/// Called from the syscall_entry assembly after `syscall_handler` returns.
+/// frame_ptr points to the register save area on the kernel stack.
+///
+/// Layout (15 register pushes, see syscall_entry in context.rs):
+///   [0]  = rbp
+///   [1]  = rax
+///   [2]  = rbx
+///   [3]  = rcx  ← user RIP (pop rcx reads this)
+///   [9]  = r11  ← user RFLAGS
+///   [14] = user RSP (pop rsp reads this)
+#[no_mangle]
+pub unsafe extern "C" fn signal_check_frame(frame_ptr: *mut usize) {
+    const RIP_SLOT: usize = 3;
+    const RSP_SLOT: usize = 14;
+
+    // First, check for pending sigreturn restore
+    let saved_rip = crate::kernel::syscall::SIGRETURN_PENDING_RIP;
+    if saved_rip != 0 {
+        let saved_rsp = crate::kernel::syscall::SIGRETURN_PENDING_RSP;
+        crate::kernel::syscall::SIGRETURN_PENDING_RIP = 0;
+        crate::kernel::syscall::SIGRETURN_PENDING_RSP = 0;
+        *frame_ptr.add(RIP_SLOT) = saved_rip;
+        *frame_ptr.add(RSP_SLOT) = saved_rsp;
+        return;
+    }
+
+    // Check pending signals for current process
+    let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if let Some(p) = get_process_mut(current_pid) {
+        let pending = p.pending_signals & !p.signal_mask;
+        if pending == 0 {
+            return;
+        }
+        for sig in 1..SIG_HANDLER_COUNT {
+            if pending & sig_bit(sig) != 0 {
+                let handler = p.signal_handlers[sig];
+                p.pending_signals &= !sig_bit(sig);
+
+                if handler.handler == crate::kernel::ipc::SIG_IGN {
+                    continue;
+                }
+                if handler.handler > crate::kernel::ipc::SIG_IGN {
+                    // ── User-defined handler ──
+                    let user_rip = *frame_ptr.add(RIP_SLOT);
+                    let user_rsp = *frame_ptr.add(RSP_SLOT);
+
+                    // Build signal frame at user_rsp - sigframe_size
+                    // Layout (growing down from user_rsp):
+                    //   [user_rsp - 48 .. user_rsp - 40] sig_num + pad
+                    //   [user_rsp - 40 .. user_rsp - 32] saved_rip
+                    //   [user_rsp - 32 .. user_rsp - 24] saved_rsp
+                    //   [user_rsp - 24 .. user_rsp - 17] trampoline code (7 bytes)
+                    //   [user_rsp - 17]                  pad (1 byte, aligns return_addr)
+                    //   [user_rsp - 16 .. user_rsp - 8]  return_addr (= addr of trampoline)
+                    //   [user_rsp - 8]                   ← handler RSP (16-byte aligned)
+                    const FRAME_SIZE: usize = 48;
+                    let base = user_rsp.wrapping_sub(FRAME_SIZE);
+                    let tramp_addr = base.wrapping_add(24);
+
+                    // Save original context for sigreturn
+                    p.signal_frame_rip = user_rip;
+                    p.signal_frame_rsp = user_rsp;
+
+                    // Write sig_num + pad at base
+                    core::ptr::write_volatile(base as *mut u32, sig as u32);
+                    core::ptr::write_volatile(base.wrapping_add(4) as *mut u32, 0); // pad
+                    // Write saved_rip at base+8
+                    core::ptr::write_volatile(base.wrapping_add(8) as *mut usize, user_rip);
+                    // Write saved_rsp at base+16
+                    core::ptr::write_volatile(base.wrapping_add(16) as *mut usize, user_rsp);
+                    // Write trampoline code at base+24
+                    core::ptr::copy_nonoverlapping(
+                        SIGRETURN_TRAMPOLINE.as_ptr(),
+                        (base.wrapping_add(24)) as *mut u8,
+                        7,
+                    );
+                    // Write return_addr at base+32 (points to trampoline at base+24)
+                    core::ptr::write_volatile(
+                        base.wrapping_add(32) as *mut usize,
+                        tramp_addr,
+                    );
+
+                    // Override saved RIP and RSP in register save area
+                    *frame_ptr.add(RIP_SLOT) = handler.handler;
+                    *frame_ptr.add(RSP_SLOT) = base.wrapping_add(40);
+                    return;
+                }
+                // Default handler
+                let action = default_sig_action(sig);
+                match action {
+                    SigAction::Terminate | SigAction::Core => {
+                        p.set_state(ProcessState::Zombie);
+                        return; // process will be cleaned up
+                    }
+                    SigAction::Stop => {
+                        p.set_state(ProcessState::Stopped);
+                        return;
+                    }
+                    SigAction::Continue => {
+                        p.set_state(ProcessState::Running);
+                        return;
+                    }
+                    SigAction::Ignore => {}
+                }
+            }
+        }
+    }
+}
+
+/// Deliver any pending signals for a process (called before returning to userspace).
+/// Returns true if the process should be terminated.
+pub fn check_pending_signals(pid: u32) -> bool {
+    if let Some(p) = get_process_mut(pid) {
+        let pending = p.pending_signals & !p.signal_mask;
+        if pending == 0 {
+            return false;
+        }
+        // Find and act on the highest-priority pending signal
+        for sig in 1..SIG_HANDLER_COUNT {
+            if pending & sig_bit(sig) != 0 {
+                let handler = p.signal_handlers[sig];
+                // Clear the pending bit
+                p.pending_signals &= !sig_bit(sig);
+
+                if handler.handler == crate::kernel::ipc::SIG_IGN {
+                    continue;  // Ignored, check next
+                }
+                if handler.handler > crate::kernel::ipc::SIG_IGN {
+                    // User-defined handler: in a full implementation we'd set up the
+                    // signal frame on the stack. For now, mark as handled (stub).
+                    // TODO: invoke user handler by pushing sigframe onto userspace stack
+                    continue;
+                }
+                // Default handler
+                let action = default_sig_action(sig);
+                match action {
+                    SigAction::Terminate | SigAction::Core => {
+                        p.set_state(ProcessState::Zombie);
+                        return true;
+                    }
+                    SigAction::Stop => {
+                        p.set_state(ProcessState::Stopped);
+                        return true;
+                    }
+                    SigAction::Continue => {
+                        p.set_state(ProcessState::Running);
+                        return false;
+                    }
+                    SigAction::Ignore => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Free per-process resources when a process exits.
+/// Should be called when a process transitions to Zombie state.
+pub fn cleanup_process(pid: u32) {
+    if let Some(p) = get_process(pid) {
+        // Free per-process page tables if the process had its own PML4
+        if p.pml4_phys != 0 {
+            unsafe {
+                crate::kernel::paging::destroy_process_pml4(p.pml4_phys);
+            }
+        }
+    }
+}
+
 pub fn init() {
     use crate::kernel::io::early_print;
+    // Create the init process (PID 1) and set it as current
+    if let Some(pid) = create_process("init") {
+        CURRENT_PID.store(pid, Ordering::SeqCst);
+        if let Some(p) = get_process_mut(pid) {
+            p.state = ProcessState::Running;
+        }
+    }
     early_print("[OK] Process management initialized\n");
 }

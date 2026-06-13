@@ -2,23 +2,6 @@
 # This is the first code that executes when the kernel starts
 # Supports both Multiboot2 and PVH ELF boot
 
-.section .text
-
-# PVH ELF Note for QEMU - MUST be in .note section at low file offset
-# ELF note section for QEMU - tells it is a bootable x86_64 kernel
-.section .note, "a"
-.align 4
-.globl pvh_start
-pvh_start:
-    .long 5           # namesize (length of "Linux\0")
-    .long 16          # descsz (8 bytes entry + 8 bytes flags = 16)
-    .long 0x200       # type (NT_X86_64)
-    .asciz "Linux"    # name
-    .align 4
-    .quad _start      # entry point
-    .quad 0           # flags
-pvh_end:
-
 .section .boot, "ax"
 
 # Multiboot2 header (must be aligned)
@@ -73,6 +56,9 @@ multiboot_header_end:
 .globl _start
 .type _start, @function
 _start:
+    # Save multiboot info pointer (ebx/rbx from bootloader)
+    movq %rbx, multiboot_info_ptr(%rip)
+    
     # Disable interrupts
     cli
     
@@ -98,12 +84,13 @@ _start:
     movq %rsp, %rbp
     
     # Zero BSS (if bootloader didn't)
-    leaq _bss_start(%rip), %rsi
-    leaq _bss_end(%rip), %rdi
-    cmpq %rsi, %rdi
+    leaq __bss_start(%rip), %rdi
+    leaq __bss_end(%rip), %rcx
+    subq %rdi, %rcx
+    cmpq $0, %rcx
     je 2f
     xorq %rax, %rax
-    movq $(_bss_end - _bss_start), %rcx
+    cld
     rep stosb
 2:
     # Enable SSE/SSE2 for floating point
@@ -117,12 +104,24 @@ _start:
     movq %rax, %cr4
     
     # Enable x87 and SSE/SSE2/SSE3/SSSE3
-    movq $0x1F80, %rax
-    ldmxcsr (%rax)
+    subq $4, %rsp
+    movl $0x1F80, (%rsp)
+    ldmxcsr (%rsp)
+    addq $4, %rsp
     
     # Initialize page tables and enable PAE
     call initialize_paging
-    
+
+    # Check CPU supports long mode via CPUID
+    movl $0x80000000, %eax
+    cpuid
+    cmpl $0x80000001, %eax
+    jb  no_long_mode
+    movl $0x80000001, %eax
+    cpuid
+    testl $0x20000000, %edx   # Bit 29: LM (Long Mode)
+    jz  no_long_mode
+
     # Enable long mode
     movq $0xC0000080, %rcx   # EFER MSR
     rdmsr
@@ -156,6 +155,7 @@ _start:
     
     # Set up kernel GS base for per-CPU
     movq $per_cpu_area, %rax
+    xorl %edx, %edx          # Clear high 32 bits for wrmsr
     movq $0xC0000101, %rcx   # GS.base MSR
     wrmsr
     
@@ -170,13 +170,19 @@ _start:
     leaq boot_msg(%rip), %rdi
     call serial_puts
     
-    # Enable interrupts
-    sti
+    # Note: interrupts are NOT enabled here. IDT setup happens in
+    # kernel_main → arch::boot::init() → idt::init(). The sti is done
+    # in boot.rs AFTER idt::init() to prevent spurious interrupts
+    # from triple-faulting before the IDT is loaded.
     
     # Call Rust kernel_main
     call kernel_main
     
     # If kernel_main returns, halt
+no_long_mode:
+    hlt
+    jmp no_long_mode
+
 halt_loop:
     hlt
     jmp halt_loop
@@ -192,7 +198,7 @@ gdt_start:
     .word 0x0000       # Base (low)
     .byte 0x00         # Base (middle)
     .byte 0x9A         # Access: Present, Ring 0, Exec/Read
-    .byte 0xCF         # Flags: 4K granularity, 64-bit
+    .byte 0x8F         # Flags: 4K granularity, 32-bit (no L bit)
     .byte 0x00         # Base (high)
     
     # Kernel data segment (0x10)
@@ -339,5 +345,56 @@ boot_msg:
 .globl initialize_paging
 .type initialize_paging, @function
 
+.code32
+initialize_paging:
+    # Enable PAE (Physical Address Extension) in CR4 bit 5
+    movl %cr4, %eax
+    orl $0x20, %eax
+    movl %eax, %cr4
+
+    # PML4[0] -> PDPT (Present | Writable)
+    movl $pdpt_table, %eax
+    orl  $0x03, %eax
+    movl %eax, pml4_table
+    movl $0x0,  pml4_table + 4
+
+    # PDPT[0] -> PD (Present | Writable)
+    movl $pd_table, %eax
+    orl  $0x03, %eax
+    movl %eax, pdpt_table
+    movl $0x0,  pdpt_table + 4
+
+    # PD[0]: 2MB huge page at physical 0x0 (Present | Writable | HugePage)
+    movl $0x00000083, pd_table
+    movl $0x0,         pd_table + 4
+
+    # PD[1]: 2MB huge page at physical 0x200000
+    movl $0x00200083, pd_table + 8
+    movl $0x0,         pd_table + 12
+
+    # Load PML4 physical address into CR3
+    movl $pml4_table, %eax
+    movl %eax, %cr3
+
+    ret
+.code64
+
 # Make symbols visible to Rust
 .globl halt
+
+# Page table storage (zeroed via BSS)
+.section .bss
+.align 4096
+pml4_table:
+    .skip 4096
+pdpt_table:
+    .skip 4096
+pd_table:
+    .skip 4096
+
+# Multiboot info pointer saved from ebx at _start
+.section .data
+.align 8
+.globl multiboot_info_ptr
+multiboot_info_ptr:
+    .quad 0

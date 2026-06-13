@@ -77,6 +77,10 @@ pub struct Task {
     pub user_stack: usize,
     pub priority: u8,
     pub is_kernel: bool,
+    /// Corresponding Process PID (0 = kernel task, no process)
+    pub pid: u32,
+    /// CR3 value for this task's page tables (0 = use kernel CR3)
+    pub cr3: usize,
 }
 
 impl Task {
@@ -90,12 +94,26 @@ impl Task {
             user_stack: 0,
             priority: 1,
             is_kernel: true,
+            pid: 0,
+            cr3: 0, // Use kernel page tables
         }
     }
 
-    pub fn new_user(id: usize, entry: usize, stack_top: usize) -> Self {
-        let kernel_stack = stack_top;
+    pub fn new_user(id: usize, entry: usize, stack_top: usize, cr3_val: usize, pid: u32) -> Self {
+        // Allocate a dedicated kernel stack (NOT shared with user stack)
+        let kernel_stack = unsafe {
+            let ptr = crate::kernel::heap::kmalloc(KERNEL_STACK_SIZE);
+            if ptr.is_null() {
+                stack_top // fallback (should not happen with minimal heap usage)
+            } else {
+                (ptr as usize) + KERNEL_STACK_SIZE // top of allocated block (stack grows down)
+            }
+        };
         let user_stack = stack_top;
+        // Transition the corresponding Process state to Running
+        if let Some(p) = crate::kernel::process::get_process_mut(pid) {
+            p.state = crate::kernel::process::ProcessState::Running;
+        }
         Task {
             id,
             state: TaskState::Ready,
@@ -104,6 +122,8 @@ impl Task {
             user_stack,
             priority: 1,
             is_kernel: false,
+            pid,
+            cr3: cr3_val,
         }
     }
 }
@@ -138,13 +158,13 @@ impl Scheduler {
     }
 
     /// Add a new user task
-    pub fn spawn_user(&mut self, entry: usize, stack_top: usize) -> Option<usize> {
+    pub fn spawn_user(&mut self, entry: usize, stack_top: usize, cr3_val: usize, pid: u32) -> Option<usize> {
         let id = self.task_count;
         if id >= MAX_TASKS {
             return None;
         }
 
-        self.tasks[id] = Some(Task::new_user(id, entry, stack_top));
+        self.tasks[id] = Some(Task::new_user(id, entry, stack_top, cr3_val, pid));
         self.task_count += 1;
 
         Some(id)
@@ -198,12 +218,38 @@ impl Scheduler {
 
     /// Yield to scheduler
     pub fn yield_now(&mut self) {
-        if let Some(ref mut task) = self.current_mut() {
-            task.state = TaskState::Ready;
+        // Get raw pointer to current task context (before any self mutation)
+        let old_ctx: *mut TaskContext;
+        {
+            let current = self.current_mut();
+            if current.is_none() {
+                return;
+            }
+            let current = current.unwrap();
+            current.state = TaskState::Ready;
+            old_ctx = &mut current.context as *mut TaskContext;
         }
+
+        // Schedule next task
         self.schedule();
-        if let Some(ref mut task) = self.current_mut() {
-            task.state = TaskState::Running;
+
+        // Get raw pointer to next task context and CR3
+        let new_ctx: *const TaskContext;
+        let new_cr3: usize;
+        {
+            let next = self.current_mut();
+            if next.is_none() {
+                return;
+            }
+            let next = next.unwrap();
+            next.state = TaskState::Running;
+            new_ctx = &next.context as *const TaskContext;
+            new_cr3 = next.cr3;
+        }
+
+        // Perform context switch with saved pointers and CR3
+        unsafe {
+            context_switch(old_ctx, new_ctx, new_cr3);
         }
     }
 
@@ -230,7 +276,7 @@ pub static mut SCHEDULER: Scheduler = Scheduler::new();
 
 /// External context switch function
 extern "C" {
-    fn context_switch(old: *mut TaskContext, new: *const TaskContext);
+    fn context_switch(old: *mut TaskContext, new: *const TaskContext, new_cr3: usize);
     fn switch_to_user(user_stack: usize, user_entry: usize);
 }
 

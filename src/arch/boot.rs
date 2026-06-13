@@ -9,7 +9,16 @@ pub mod pit {
 
     #[inline]
     pub unsafe fn init(frequency_hz: u32) {
-        let divisor = 1193182u32 / frequency_hz;
+        // Clamp frequency_hz to prevent division by zero and divisor overflow
+        // Valid range: 1-1193182 (divisor must fit in 16-bit PIT counter 1-65535)
+        let freq = if frequency_hz == 0 { 1 } else { frequency_hz };
+        let mut divisor = 1193182u32 / freq;
+        if divisor > 65535 {
+            divisor = 65535;
+        }
+        if divisor < 1 {
+            divisor = 1;
+        }
         core::ptr::write_volatile(PIT_CMD as *mut u8, MODE_RATE_GENERATOR);
         core::ptr::write_volatile(PIT_CHANNEL0 as *mut u8, (divisor & 0xFF) as u8);
         core::ptr::write_volatile(PIT_CHANNEL0 as *mut u8, ((divisor >> 8) & 0xFF) as u8);
@@ -60,7 +69,12 @@ pub mod pic {
 }
 
 /// Initialize boot subsystems
-pub fn init(_boot_info: *const u8) {
+pub fn init(boot_info: *const u8) {
+    if !boot_info.is_null() {
+        early_print("Boot: multiboot info present\n");
+    } else {
+        early_print("Boot: no multiboot info (PVH boot or null)\n");
+    }
     early_print("Boot: IDT...\n");
     crate::arch::idt::init();
 

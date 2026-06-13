@@ -3,25 +3,26 @@
 #![no_std]
 #![no_main]
 
-// PVH ELF Note for QEMU boot - must be at file offset ~0x80
-#[link_section = ".note"]
-#[no_mangle]
-pub static PVH_NOTE: [u8; 36] = [
-    // namesz(4) + descsz(4) + type(4) = 12 bytes header
-    5, 0, 0, 0, // namesz = 5 ("Linux")
-    16, 0, 0, 0, // descsz = 16 (8 + 8)
-    0x00, 0x02, 0, 0, // type = 0x200 (NT_X86_X86_84)
-    // name = "Linux\0" padded to 8 bytes
-    b'L', b'i', b'n', b'u', b'x', 0, 0, 0,
-    // descriptor: entry (8 bytes) + flags (8 bytes)
-    0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, // entry = 0x100000
-    0, 0, 0, 0, 0, 0, 0, 0, // flags = 0
-];
-
 pub mod arch;
 pub mod kernel;
 pub mod multiboot;
 pub mod userspace;
+
+// PVH ELF Note for QEMU boot (must survive LTO — #[used] forces inclusion)
+#[used]
+#[no_mangle]
+#[link_section = ".pvh_note"]
+pub static PVH_NOTE: [u8; 36] = [
+    // namesz(4) + descsz(4) + type(4) = 12 bytes header
+    5, 0, 0, 0,                 // namesz = 5 ("Linux")
+    16, 0, 0, 0,                // descsz = 16 (8 entry + 8 flags)
+    0x00, 0x02, 0, 0,          // type = 0x200 (XEN_ELFNOTE_PHYS32_ENTRY)
+    // name = "Linux\0\0\0" (padded to 8 bytes)
+    b'L', b'i', b'n', b'u', b'x', 0, 0, 0,
+    // descriptor: entry (8 bytes, patched post-link) + flags (8 bytes)
+    0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, // entry placeholder
+    0, 0, 0, 0, 0, 0, 0, 0, // flags = 0
+];
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
@@ -47,7 +48,7 @@ pub extern "C" fn kernel_main() -> ! {
     kernel::init();
 
     kernel::io::early_print("[HEAP] Init...\n");
-    kernel::heap::init(0x100000, 0x100000);
+    kernel::heap::init(0x400000, 0x400000); // heap at 4MB, safely past kernel binary at 1MB
 
     kernel::io::early_print("[CAP] Init...\n");
     unsafe {
@@ -99,6 +100,16 @@ pub extern "C" fn kernel_main() -> ! {
 
     kernel::io::early_print("[SCHED] Init...\n");
     kernel::sched::scheduler_init();
+
+    kernel::io::early_print("[GPU] Init...\n");
+    kernel::gpu_cmd::gpu_init();
+
+    // GPU stub self-test (runs during boot, non-fatal)
+    if kernel::gpu_cmd::test_gpu_stub() {
+        kernel::io::early_print("[GPU] Self-test OK\n");
+    } else {
+        kernel::io::early_print("[GPU] Self-test FAILED\n");
+    }
 
     kernel::io::early_print("[PAGING] Setup...\n");
     let _vmm = kernel::paging::VirtualMemoryManager::new(0x100000);
