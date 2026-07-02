@@ -552,183 +552,12 @@ pub mod shell {
                         self.println("No VirtIO NIC active");
                     }
                 },
-                "neural" => {
-                    let stats = crate::userspace::syscall_shim::shim_neural_stats();
-                    self.println("Neural Memory Scheduler:");
-                    self.print("  Events recorded: ");
-                    self.println(u64_to_str(stats.events_recorded as u64));
-                    self.print("  Inferences: ");
-                    self.println(u64_to_str(stats.inferences));
-                    self.print("  Migrations: ");
-                    self.println(u64_to_str(stats.migrations));
-                    self.print("  Last prediction tier: ");
-                    let tier_name = match stats.last_tier {
-                        0 => "Weights",
-                        1 => "KVCache",
-                        2 => "Activation",
-                        _ => "Default",
-                    };
-                    self.println(tier_name);
-                    self.print("  Confidence: ");
-                    self.println(u64_to_str(stats.last_confidence as u64));
-                    self.print("  Hidden state active units: ");
-                    self.println(u64_to_str(stats.hidden_nonzero as u64));
-                    self.print("  Inference count (RNN): ");
-                    self.println(u64_to_str(stats.inferences));
-                },
-                "vec" => {
-                    // Demo: store 3 vectors and search for nearest (i16 Q1000 fixed-point)
-                    let v1 = [1000i16, 0, 0, 0];
-                    let v2 = [0i16, 1000, 0, 0];
-                    let v3 = [900i16, 100, 0, 0]; // close to v1
-                    crate::userspace::syscall_shim::shim_vec_store(1, 4, &v1);
-                    crate::userspace::syscall_shim::shim_vec_store(2, 4, &v2);
-                    crate::userspace::syscall_shim::shim_vec_store(3, 4, &v3);
-                    self.println("Stored 3 vectors (id=1,2,3, dim=4)");
-                    // Search for nearest to [950, 50, 0, 0]
-                    let query = [950i16, 50, 0, 0];
-                    let mut results = [
-                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
-                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
-                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
-                    ];
-                    let n = crate::userspace::syscall_shim::shim_vec_search(&query, 3, &mut results);
-                    self.print("Search results (");
-                    self.print(u64_to_str(n as u64));
-                    self.println("):");
-                    for i in 0..n {
-                        self.print("  id=");
-                        self.print(u64_to_str(results[i].id));
-                        self.print(" dist_sq=");
-                        self.println(u64_to_str(results[i].distance as u64));
-                    }
-                    let stats = crate::kernel::vec_search::vec_stats();
-                    self.print("Store: ");
-                    self.print(u64_to_str(stats.store_count));
-                    self.print(" Search: ");
-                    self.println(u64_to_str(stats.search_count));
-                },
-                "security" => {
-                    let (checks, grants, denies, monitored) = crate::userspace::syscall_shim::shim_ai_sec_totals();
-                    self.println("AI-Mediated Security Engine:");
-                    self.print("  Total checks: ");
-                    self.println(u64_to_str(checks));
-                    self.print("  Grants: ");
-                    self.println(u64_to_str(grants));
-                    self.print("  Denies: ");
-                    self.println(u64_to_str(denies));
-                    self.print("  Monitored: ");
-                    self.println(u64_to_str(monitored));
-                    self.println("  Classifier: 4-level decision tree (15 nodes)");
-                    self.println("  Features: reputation, violation rate, syscall rate,");
-                    self.println("            resource pressure, age, request type");
-                    // Demo: evaluate some test requests
-                    self.println("\n  Demo evaluations:");
-                    let r1 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 0, 50); // read, low pressure
-                    self.print("    PID 1 READ  low-pressure: ");
-                    self.println(match r1 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
-                    let r2 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 3, 220); // network, high pressure
-                    self.print("    PID 1 NET   high-pressure: ");
-                    self.println(match r2 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
-                    let r3 = crate::userspace::syscall_shim::shim_ai_sec_eval(99, 2, 50); // exec, new process
-                    self.print("    PID 99 EXEC  low-pressure: ");
-                    self.println(match r3 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
-                },
-                "intent" => {
-                    self.println("Intent-Based Syscall Interface:");
-                    self.println("  Demo: parsing intent strings into syscall sequences\n");
-                    // Demo: parse and display several intents
-                    let demos = ["retrieve report.pdf", "store data config.json", "search neural patterns", "check system status", "transform input output"];
-                    for demo in demos {
-                        self.print("  \"");
-                        self.print(demo);
-                        self.print("\" -> ");
-                        let (intent, resolved) = crate::kernel::intent::intent_process(demo);
-                        self.print(intent.intent_type.name());
-                        self.print(" [");
-                        self.print(u64_to_str(resolved.step_count as u64));
-                        self.print(" steps");
-                        if resolved.optimized {
-                            self.print(", OPTIMIZED");
-                        }
-                        self.print("] conf=");
-                        self.println(u64_to_str(intent.confidence as u64));
-                    }
-                    let stats = crate::kernel::intent::intent_stats();
-                    self.println("\n  Cache stats:");
-                    self.print("    Total intents: ");
-                    self.println(u64_to_str(stats.total_intents));
-                    self.print("    Cache hits: ");
-                    self.println(u64_to_str(stats.cache_hits));
-                    self.print("    Cache misses: ");
-                    self.println(u64_to_str(stats.cache_misses));
-                    self.print("    Optimized: ");
-                    self.println(u64_to_str(stats.optimized));
-                    self.print("    Cache capacity: ");
-                    self.println(u64_to_str(stats.cache_size as u64));
-                },
-                "selfheal" => {
-                    let (checks, corruptions, recoveries, health) = crate::kernel::self_heal::self_heal_stats();
-                    let mod_count = crate::kernel::self_heal::self_heal_module_count();
-                    self.println("Self-Healing Kernel:");
-                    self.print("  Modules monitored: ");
-                    self.println(u64_to_str(mod_count as u64));
-                    self.print("  Integrity checks: ");
-                    self.println(u64_to_str(checks));
-                    self.print("  Corruptions found: ");
-                    self.println(u64_to_str(corruptions));
-                    self.print("  Recoveries: ");
-                    self.println(u64_to_str(recoveries));
-                    self.print("  Global health: ");
-                    self.println(u64_to_str(health as u64));
-                    // Register current shell code region for monitoring
-                    crate::kernel::self_heal::self_heal_register(
-                        "shell_loop", self as *const Self as usize, 4096);
-                    self.println("  [Registered shell_loop for monitoring]");
-                },
-                "semsearch" => {
-                    // Demo: index files and perform semantic search
-                    self.println("Semantic File System:");
-                    // Index some demo files
-                    let demos: [(&str, &str); 4] = [
-                        ("hello.txt", "hello world from ANKH kernel"),
-                        ("note.txt", "important notes about the system"),
-                        ("report.txt", "quarterly revenue report shows growth"),
-                        ("readme.txt", "welcome to ANKH OS kernel"),
-                    ];
-                    for (name, content) in demos {
-                        crate::kernel::semantic_fs::sem_index_file(
-                            name.len() as u32, name, content.as_bytes());
-                    }
-                    self.println("  Indexed 4 files\n");
-
-                    // Search for similar content
-                    let queries = ["kernel", "report", "notes"];
-                    for q in queries {
-                        self.print("  Search: \"");
-                        self.print(q);
-                        self.println("\"");
-                        let mut results = [crate::kernel::semantic_fs::SemResult {
-                            file_id: 0, name: [0; 64], name_len: 0, size: 0, distance: 0,
-                        }; 4];
-                        let n = crate::kernel::semantic_fs::sem_search(q, 4, &mut results);
-                        for i in 0..n {
-                            let rname = unsafe {
-                                core::str::from_utf8_unchecked(&results[i].name[..results[i].name_len])
-                            };
-                            self.print("    -> ");
-                            self.print(rname);
-                            self.print(" (dist=");
-                            self.println(u64_to_str(results[i].distance as u64));
-                        }
-                    }
-                    let stats = crate::kernel::semantic_fs::sem_stats();
-                    self.println("\n  Stats:");
-                    self.print("    Files indexed: ");
-                    self.println(u64_to_str(stats.count as u64));
-                    self.print("    Searches: ");
-                    self.println(u64_to_str(stats.total_searches));
-                },
+                "neural" => self.cmd_neural(),
+                "vec" => self.cmd_vec(),
+                "security" => self.cmd_security(),
+                "intent" => self.cmd_intent(),
+                "selfheal" => self.cmd_selfheal(),
+                "semsearch" => self.cmd_semsearch(),
                 _ => {
                     self.print("Unknown command: ");
                     self.println(cmd_str);
@@ -1975,6 +1804,144 @@ pub mod shell {
             }
         }
 
+    }
+
+    impl Shell {
+        fn cmd_neural(&self) {
+            let stats = crate::userspace::syscall_shim::shim_neural_stats();
+            self.println("Neural Memory Scheduler:");
+            self.print("  Events: ");
+            self.print(u64_to_str(stats.events_recorded as u64));
+            self.print("  Inferences: ");
+            self.print(u64_to_str(stats.inferences));
+            self.print("  Migrations: ");
+            self.print(u64_to_str(stats.migrations));
+            self.print("  Tier: ");
+            self.println(match stats.last_tier { 0 => "Weights", 1 => "KVCache", 2 => "Activation", _ => "Default" });
+            self.print("  Confidence: ");
+            self.print(u64_to_str(stats.last_confidence as u64));
+            self.print("  Hidden: ");
+            self.println(u64_to_str(stats.hidden_nonzero as u64));
+        }
+
+        fn cmd_vec(&self) {
+            let v1 = [1000i16, 0, 0, 0];
+            let v2 = [0i16, 1000, 0, 0];
+            let v3 = [900i16, 100, 0, 0];
+            crate::userspace::syscall_shim::shim_vec_store(1, 4, &v1);
+            crate::userspace::syscall_shim::shim_vec_store(2, 4, &v2);
+            crate::userspace::syscall_shim::shim_vec_store(3, 4, &v3);
+            self.println("Stored 3 vectors (id=1,2,3, dim=4)");
+            let query = [950i16, 50, 0, 0];
+            let mut results = [
+                crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+                crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+                crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+            ];
+            let n = crate::userspace::syscall_shim::shim_vec_search(&query, 3, &mut results);
+            self.print("Search (");
+            self.print(u64_to_str(n as u64));
+            self.println("):");
+            for i in 0..n {
+                self.print("  id=");
+                self.print(u64_to_str(results[i].id));
+                self.print(" dist=");
+                self.println(u64_to_str(results[i].distance as u64));
+            }
+        }
+
+        fn cmd_security(&self) {
+            self.println("AI-Mediated Security Engine:");
+            let (checks, grants, denies, monitored) = crate::userspace::syscall_shim::shim_ai_sec_totals();
+            self.print("  Total checks: ");
+            self.println(u64_to_str(checks));
+            self.print("  Grants: ");
+            self.println(u64_to_str(grants));
+            self.print("  Denies: ");
+            self.println(u64_to_str(denies));
+            self.print("  Monitored: ");
+            self.println(u64_to_str(monitored));
+            self.println("  Classifier: 13-node decision tree");
+            self.println("\n  Demo evaluations:");
+            let r1 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 0, 50);
+            self.print("    PID 1 READ  low-pressure: ");
+            self.println(match r1 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "?" });
+            let r2 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 3, 220);
+            self.print("    PID 1 NET   high-pressure: ");
+            self.println(match r2 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "?" });
+            let r3 = crate::userspace::syscall_shim::shim_ai_sec_eval(99, 2, 50);
+            self.print("    PID 99 EXEC  low-pressure: ");
+            self.println(match r3 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "?" });
+        }
+
+        fn cmd_intent(&self) {
+            self.println("Intent-Based Syscall Interface:");
+            let demos = ["retrieve report.pdf", "store data config.json", "search neural patterns", "check system status", "transform input output"];
+            for demo in demos {
+                self.print("  \"");
+                self.print(demo);
+                self.print("\" -> ");
+                let (intent, resolved) = crate::kernel::intent::intent_process(demo);
+                self.print(intent.intent_type.name());
+                self.print(" [");
+                self.print(u64_to_str(resolved.step_count as u64));
+                self.print(" steps] conf=");
+                self.println(u64_to_str(intent.confidence as u64));
+            }
+            let stats = crate::kernel::intent::intent_stats();
+            self.print("\n  Cache: ");
+            self.print(u64_to_str(stats.total_intents));
+            self.print(" intents, ");
+            self.print(u64_to_str(stats.cache_hits));
+            self.print(" hits, ");
+            self.print(u64_to_str(stats.optimized));
+            self.println(" optimized");
+        }
+
+        fn cmd_selfheal(&self) {
+            let (checks, corruptions, recoveries, health) = crate::kernel::self_heal::self_heal_stats();
+            let mod_count = crate::kernel::self_heal::self_heal_module_count();
+            self.println("Self-Healing Kernel:");
+            self.print("  Modules: ");
+            self.print(u64_to_str(mod_count as u64));
+            self.print("  Checks: ");
+            self.print(u64_to_str(checks));
+            self.print("  Corruptions: ");
+            self.print(u64_to_str(corruptions));
+            self.print("  Recoveries: ");
+            self.print(u64_to_str(recoveries));
+            self.print("  Health: ");
+            self.println(u64_to_str(health as u64));
+            crate::kernel::self_heal::self_heal_register(
+                "shell_loop", self as *const Self as usize, 4096);
+            self.println("  [Registered shell_loop]");
+        }
+
+        fn cmd_semsearch(&self) {
+            self.println("Semantic File System:");
+            crate::kernel::semantic_fs::sem_index_file(1, "hello.txt", b"hello world from ANKH kernel");
+            crate::kernel::semantic_fs::sem_index_file(2, "note.txt", b"important notes about the system");
+            crate::kernel::semantic_fs::sem_index_file(3, "report.txt", b"quarterly revenue report shows growth");
+            crate::kernel::semantic_fs::sem_index_file(4, "readme.txt", b"welcome to ANKH OS kernel");
+            self.println("  Indexed 4 files");
+            let queries = ["kernel", "report", "notes"];
+            for q in queries {
+                self.print("  \"");
+                self.print(q);
+                self.print("\" -> ");
+                let mut results = [crate::kernel::semantic_fs::SemResult {
+                    file_id: 0, name: [0; 64], name_len: 0, size: 0, distance: 0,
+                }; 4];
+                let n = crate::kernel::semantic_fs::sem_search(q, 4, &mut results);
+                if n > 0 {
+                    let rname = unsafe { core::str::from_utf8_unchecked(&results[0].name[..results[0].name_len]) };
+                    self.print(rname);
+                    self.print(" (dist=");
+                    self.print(u64_to_str(results[0].distance as u64));
+                    self.println(")");
+                }
+            }
+        }
     }
 
     impl Default for Shell {

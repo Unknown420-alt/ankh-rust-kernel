@@ -1399,8 +1399,9 @@ pub extern "C" fn syscall_handler(
             if crate::kernel::vec_search::vec_store_put(arg1 as u64, dim, data) { 1 } else { 0 }
         }
         SYS_VEC_SEARCH => {
-            let k = arg2;
-            let query = unsafe { core::slice::from_raw_parts(arg1 as *const i16, arg3) };
+            let k = arg2 & 0xFFFF;
+            let query_dim = (arg2 >> 16) & 0xFFFF;
+            let query = unsafe { core::slice::from_raw_parts(arg1 as *const i16, query_dim) };
             let results = unsafe { core::slice::from_raw_parts_mut(arg3 as *mut crate::kernel::vec_search::SearchResult, k) };
             crate::kernel::vec_search::vec_search(query, k, results) as isize
         }

@@ -108,8 +108,8 @@ impl VecStore {
         self.search_count += 1;
         let query_dim = query_q1000.len().min(MAX_DIM);
 
-        let mut dists = [0u32; MAX_VECTORS];
-        let mut ids = [0u64; MAX_VECTORS];
+        let mut dists = [0u32; 256];
+        let mut ids = [0u64; 256];
         let mut n = 0;
 
         for i in 0..self.capacity {
