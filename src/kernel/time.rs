@@ -2,6 +2,11 @@
 
 static mut TICKS: u64 = 0;
 static mut UPTIME_MS: u64 = 0;
+/// Set by timer IRQ every PREEMPT_INTERVAL ticks. Cleared by scheduler.
+pub static mut SCHEDULE_PENDING: bool = false;
+
+/// Preempt every N ticks (10 = 100ms at 100Hz)
+const PREEMPT_INTERVAL: u64 = 10;
 
 pub fn init() {
     use crate::kernel::io::early_print;
@@ -11,8 +16,9 @@ pub fn init() {
 pub fn increment_ticks() {
     unsafe {
         TICKS += 1;
-        if TICKS % 100 == 0 {
-            UPTIME_MS += 100;
+        UPTIME_MS += 10;
+        if TICKS % PREEMPT_INTERVAL == 0 {
+            SCHEDULE_PENDING = true;
         }
     }
 }
@@ -29,9 +35,22 @@ pub fn get_uptime_seconds() -> u64 {
     unsafe { UPTIME_MS / 1000 }
 }
 
+/// Check and clear the preemption flag
+pub fn check_and_clear_preempt() -> bool {
+    unsafe {
+        if SCHEDULE_PENDING {
+            SCHEDULE_PENDING = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub fn sleep(ms: u64) {
     let start = unsafe { TICKS };
-    while unsafe { TICKS - start < ms as u64 } {
+    let ticks_needed = if ms == 0 { 1 } else { (ms + 9) / 10 };
+    while unsafe { TICKS - start < ticks_needed } {
         unsafe {
             core::arch::asm!("hlt");
         }

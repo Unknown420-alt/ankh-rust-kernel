@@ -1,0 +1,29 @@
+# Build artifacts
+target/
+
+# Generated binaries and images
+ankh.bin
+ankh_*.bin
+ankh_*.iso
+ankh_*.elf
+ankh_*.img
+user_test.elf
+simple_kernel.bin
+
+# Test scripts and their output
+test_*.py
+test_*.log
+test_*.bin
+test_*.elf
+test_*.iso
+
+# Debug/analysis output
+*.log
+*.pcap
+*_dump*.log
+*_debug*.log
+*_output*.log
+
+# Build intermediates
+*.o
+*.obj

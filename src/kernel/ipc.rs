@@ -37,21 +37,23 @@ impl Pipe {
 
         let write_pos = self.write_pos.load(Ordering::Acquire);
         let mut written = 0usize;
+        let mut remaining = writable;
 
         for &byte in data {
-            if writable == 0 {
+            if remaining == 0 {
                 break;
             }
             unsafe {
                 let ptr = self.buffer.as_ptr() as *mut u8;
-                ptr.offset((write_pos.wrapping_add(written)) as isize)
+                ptr.add((write_pos + written) % PIPE_SIZE)
                     .write_volatile(byte);
             }
             written += 1;
+            remaining -= 1;
         }
 
         self.write_pos
-            .store(write_pos.wrapping_add(written), Ordering::Release);
+            .store((write_pos + written) % PIPE_SIZE, Ordering::Release);
         self.writable
             .store(writable.wrapping_sub(written), Ordering::Release);
         self.readable.fetch_add(written, Ordering::Release);
@@ -67,23 +69,25 @@ impl Pipe {
 
         let read_pos = self.read_pos.load(Ordering::Acquire);
         let mut read = 0usize;
+        let mut remaining = readable;
 
         for byte in buffer.iter_mut() {
-            if readable == 0 {
+            if remaining == 0 {
                 break;
             }
             unsafe {
                 *byte = self
                     .buffer
                     .as_ptr()
-                    .offset(read_pos.wrapping_add(read) as isize)
+                    .add((read_pos + read) % PIPE_SIZE)
                     .read_volatile();
             }
             read += 1;
+            remaining -= 1;
         }
 
         self.read_pos
-            .store(read_pos.wrapping_add(read), Ordering::Release);
+            .store((read_pos + read) % PIPE_SIZE, Ordering::Release);
         self.readable
             .store(readable.wrapping_sub(read), Ordering::Release);
         self.writable.fetch_add(read, Ordering::Release);
@@ -107,11 +111,15 @@ pub fn create_pipe() -> Option<usize> {
     None
 }
 
-pub fn write_pipe(fd: usize, data: &[u8]) -> Option<usize> {
+pub fn write_pipe(pipe_id: usize, data: &[u8]) -> Option<usize> {
     unsafe {
         let pipes = PIPES.assume_init_ref();
-        if let Some(pipe) = pipes.get(fd) {
+        if let Some(pipe) = pipes.get(pipe_id) {
             if let Some(p) = pipe {
+                // Check if there are readers — if not, return 0 to signal SIGPIPE
+                if p.readers.load(core::sync::atomic::Ordering::Acquire) == 0 {
+                    return Some(0);
+                }
                 return Some(p.write(data));
             }
         }
@@ -119,10 +127,10 @@ pub fn write_pipe(fd: usize, data: &[u8]) -> Option<usize> {
     None
 }
 
-pub fn read_pipe(fd: usize, buffer: &mut [u8]) -> Option<usize> {
+pub fn read_pipe(pipe_id: usize, buffer: &mut [u8]) -> Option<usize> {
     unsafe {
         let pipes = PIPES.assume_init_ref();
-        if let Some(pipe) = pipes.get(fd) {
+        if let Some(pipe) = pipes.get(pipe_id) {
             if let Some(p) = pipe {
                 return Some(p.read(buffer));
             }
@@ -305,6 +313,14 @@ impl SignalHandler {
 pub fn init() {
     use crate::kernel::heap::kmalloc;
     use crate::kernel::io::early_print;
+
+    // Initialize pipe array (each slot to None)
+    unsafe {
+        let base = PIPES.as_mut_ptr() as *mut Option<Pipe>;
+        for i in 0..MAX_PIPES {
+            core::ptr::write(base.add(i), None);
+        }
+    }
 
     // Allocate notification queues
     unsafe {

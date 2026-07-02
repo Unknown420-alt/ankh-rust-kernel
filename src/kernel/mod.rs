@@ -1,24 +1,46 @@
 //! ANKH Kernel Core
 
+pub mod agent;
+pub mod ai_security;
+pub mod ai_approval;
+pub mod ai_chat;
+pub mod ai_shell;
+pub mod ai_tools;
 pub mod capability;
 pub mod device;
 pub mod disk;
 pub mod elf;
 pub mod gpu_cmd;
 pub mod heap;
+pub mod intent;
 pub mod io;
 pub mod ipc;
 pub mod memory;
 pub mod memory_tiers;
+pub mod model;
 pub mod net;
+pub mod neural_mem;
+pub mod pci;
 pub mod paging;
+pub mod plan;
 pub mod process;
+pub mod pty;
 pub mod ramfs;
 pub mod scheduler;
+pub mod self_heal;
+pub mod semantic_fs;
+pub mod scheduler_ai;
+pub mod secrets;
+pub mod security;
+pub mod shell_session;
+pub mod snippets;
+pub mod stream;
 pub mod syscall;
 pub mod syscall_ai;
 pub mod user;
+pub mod vec_search;
 pub mod vfs;
+pub mod virtio_net;
 
 pub mod task {
     pub use super::scheduler::{Task, TaskContext, TaskState};
@@ -53,24 +75,14 @@ pub mod driver {
 }
 
 pub mod debug {
-    use crate::kernel::io::{SerialPort, COM1_PORT};
-
     pub fn print(args: &str) {
-        unsafe {
-            if let Some(s) = SerialPort::new(COM1_PORT) {
-                s.write_string(args);
-            }
-        }
+        crate::kernel::io::early_print(args);
     }
 
     /// Print tier-pool allocation statistics to the serial port.
     /// Call this from the kernel's info/report path.
     pub fn print_tier_info() {
-        unsafe {
-            if let Some(ref mut s) = SerialPort::new(COM1_PORT) {
-                s.write_string("Tier pools:\n");
-            }
-        }
+        crate::kernel::io::early_print("Tier pools:\n");
         crate::kernel::memory_tiers::print_tier_info();
     }
 }

@@ -1362,11 +1362,20 @@ pub fn tcp_echo_server_tick() {
         }
         let conn_id = ECHO_SERVER_CONN as usize;
         if let Some(conn) = TCP_CONNS.get_mut(conn_id) {
+            // If connection was closed by remote (FIN received), re-listen
+            if conn.state == TcpConnState::CloseWait {
+                crate::kernel::io::early_print("[TCP] Connection closed, re-listening\n");
+                let local_port = conn.local_port;
+                *conn = TcpConnection::new(conn_id);
+                conn.local_port = local_port;
+                conn.state = TcpConnState::Listening;
+                return;
+            }
+
             if conn.state == TcpConnState::Established && conn.rx_available() > 0 {
                 let mut buf = [0u8; 512];
                 let n = conn.rx_drain(&mut buf);
                 if n > 0 {
-                    // Echo back what we received
                     tcp_send(conn_id, &buf[..n]);
                 }
             }
@@ -1705,5 +1714,104 @@ pub fn udp_client_test(port: u16, data: &[u8]) -> bool {
     } else {
         crate::kernel::io::early_print("[UDP] No free sockets\n");
         false
+    }
+}
+
+/// Process pending network packets — callable from any context (shell, background task, timer)
+pub fn netpoll_process() {
+    let mut buf = [0u8; 2048];
+
+    for _ in 0..16 {
+        let n = match recv(&mut buf) {
+            Some(n) => n,
+            None => break,
+        };
+
+        if n < 14 {
+            continue;
+        }
+
+        let eth_type = ((buf[12] as u16) << 8) | (buf[13] as u16);
+        let ip_start = 14;
+
+        match eth_type {
+            0x0800 => {
+                if n < ip_start + 20 {
+                    continue;
+                }
+                let proto = buf[ip_start + 9];
+                let src_ip = IpAddress::new(buf[ip_start + 12], buf[ip_start + 13], buf[ip_start + 14], buf[ip_start + 15]);
+                let dst_ip = IpAddress::new(buf[ip_start + 16], buf[ip_start + 17], buf[ip_start + 18], buf[ip_start + 19]);
+
+                match proto {
+                    1 => {
+                        let icmp_start = ip_start + 20;
+                        if n > icmp_start + 8 {
+                            if buf[icmp_start] == 8 {
+                                if let Some(reply) = handle_icmp_echo(&buf[icmp_start..]) {
+                                    send(&reply);
+                                }
+                            }
+                        }
+                    }
+                    6 => {
+                        let tcp_start = ip_start + 20;
+                        let ip_total_len = ((buf[ip_start + 2] as u16) << 8) | (buf[ip_start + 3] as u16);
+                        if n > tcp_start + 20 {
+                            tcp_handle_segment(src_ip, dst_ip, &buf[tcp_start..], ip_total_len);
+                        }
+                    }
+                    17 => {
+                        let udp_start = ip_start + 20;
+                        if n > udp_start + 8 {
+                            udp_handle_segment(src_ip, &buf[udp_start..]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0x0806 => {
+                if n >= 42 {
+                    let arp_op = ((buf[20] as u16) << 8) | (buf[21] as u16);
+                    let sender_ip = IpAddress::new(buf[28], buf[29], buf[30], buf[31]);
+                    let sender_mac = MacAddress([buf[22], buf[23], buf[24], buf[25], buf[26], buf[27]]);
+                    unsafe { arp::ARP_CACHE.update(sender_ip, sender_mac); }
+                    if arp_op == 1 {
+                        let my_ip = get_ip();
+                        let target_ip = IpAddress::new(buf[38], buf[39], buf[40], buf[41]);
+                        if target_ip.0 == my_ip.0 {
+                            let my_mac = get_mac();
+                            let mut reply = [0u8; 60];
+                            reply[0..6].copy_from_slice(&sender_mac.0);
+                            reply[6..12].copy_from_slice(&my_mac.0);
+                            reply[12] = 0x08; reply[13] = 0x06;
+                            reply[14] = 0x00; reply[15] = 0x01;
+                            reply[16] = 0x08; reply[17] = 0x00;
+                            reply[18] = 6;   reply[19] = 4;
+                            reply[20] = 0x00; reply[21] = 0x02;
+                            reply[22..28].copy_from_slice(&my_mac.0);
+                            reply[28..32].copy_from_slice(&my_ip.0);
+                            reply[32..38].copy_from_slice(&sender_mac.0);
+                            reply[38..42].copy_from_slice(&sender_ip.0);
+                            send(&reply);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    tcp_echo_server_tick();
+    udp_echo_server_tick();
+}
+
+/// Background kernel task entry point: polls network every tick, yields between
+pub fn netpoll_background_task() {
+    crate::kernel::io::early_print("[TASK] Netpoll background task started\n");
+    loop {
+        netpoll_process();
+        // Yield to other tasks
+        unsafe { crate::kernel::scheduler::SCHEDULER.yield_now(); }
     }
 }

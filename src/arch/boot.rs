@@ -9,8 +9,6 @@ pub mod pit {
 
     #[inline]
     pub unsafe fn init(frequency_hz: u32) {
-        // Clamp frequency_hz to prevent division by zero and divisor overflow
-        // Valid range: 1-1193182 (divisor must fit in 16-bit PIT counter 1-65535)
         let freq = if frequency_hz == 0 { 1 } else { frequency_hz };
         let mut divisor = 1193182u32 / freq;
         if divisor > 65535 {
@@ -44,8 +42,15 @@ pub mod pic {
         core::ptr::write_volatile(PIC2_DATA as *mut u8, 2);
         core::ptr::write_volatile(PIC1_DATA as *mut u8, ICW4_8086);
         core::ptr::write_volatile(PIC2_DATA as *mut u8, ICW4_8086);
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, 0x00);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, 0x00);
+        // After ICW sequence, mask everything — we'll unmask selectively later
+        core::ptr::write_volatile(PIC1_DATA as *mut u8, 0xFF);
+        core::ptr::write_volatile(PIC2_DATA as *mut u8, 0xFF);
+    }
+
+    #[inline]
+    pub unsafe fn mask_all() {
+        core::ptr::write_volatile(PIC1_DATA as *mut u8, 0xFF);
+        core::ptr::write_volatile(PIC2_DATA as *mut u8, 0xFF);
     }
 
     #[inline]
@@ -68,7 +73,8 @@ pub mod pic {
     }
 }
 
-/// Initialize boot subsystems
+/// Initialize boot subsystems (IDT, PIC, PIT) — does NOT enable interrupts.
+/// Call enable_interrupts() later after APIC is disabled.
 pub fn init(boot_info: *const u8) {
     if !boot_info.is_null() {
         early_print("Boot: multiboot info present\n");
@@ -78,7 +84,7 @@ pub fn init(boot_info: *const u8) {
     early_print("Boot: IDT...\n");
     crate::arch::idt::init();
 
-    early_print("Boot: PIC...\n");
+    early_print("Boot: PIC remap...\n");
     unsafe {
         pic::remap(0x20, 0x28);
     }
@@ -88,25 +94,22 @@ pub fn init(boot_info: *const u8) {
         pit::init(100);
     }
 
-    early_print("Boot: Enable IRQ0 (timer)...\n");
-    unsafe {
-        pic::enable_irq(0);
-    }
-
-    early_print("Boot: Enable IRQ1 (keyboard)...\n");
-    unsafe {
-        pic::enable_irq(1);
-    }
-
-    early_print("Boot: Enable interrupts...\n");
-    enable_interrupts();
-
-    early_print("[OK] Boot complete\n");
+    early_print("[OK] Boot subsystems ready (IRQs still masked)\n");
 }
 
 #[inline]
-fn enable_interrupts() {
+pub fn enable_interrupts() {
     unsafe {
         core::arch::asm!("sti");
     }
+}
+
+/// Get the start address of the kernel code (0x100000 = 1MB, kernel load address).
+pub fn text_start_addr() -> usize {
+    0x100000 // Standard kernel load address
+}
+
+/// Estimate kernel code size (~2.5MB based on current binary)
+pub fn text_size_estimate() -> usize {
+    0x280000 // 2.5MB estimated kernel size
 }

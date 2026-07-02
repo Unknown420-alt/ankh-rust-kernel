@@ -2,8 +2,34 @@
 
 #![no_std]
 #![no_main]
+#![allow(static_mut_refs, unused_unsafe, unused_imports, unused_variables, dead_code, unused_mut, unused_assignments, non_camel_case_types, unused_doc_comments)]
+
+// entry.S is compiled separately by build.rs and linked in.
+// Do NOT use global_asm! here — it causes section placement issues with LLVM.
+
+// Multiboot2 header — GRUB needs this to load the kernel
+#[link_section = ".multiboot2"]
+#[used]
+pub static MULTIBOOT2_HEADER: [u32; 7] = [
+    0xe85250d6,   // magic
+    0x00000000,   // arch: i386 protected mode
+    0x0000001c,   // header length (28 bytes)
+    0x17ADAF0E,   // checksum: -(magic + arch + length)
+    0x00000000,   // type: end tag
+    0x00000000,   // flags: 0
+    0x00000008,   // size: 8 bytes
+];
+
+// Multiboot1 header — the SINGLE source of truth is boot32.S.
+// Do NOT add a #[link_section = ".multiboot"] Rust static here — it
+// duplicates the assembly header and creates wrong address values.
+
+// NOTE: switch.S is intentionally excluded — Rust implementations of
+// context_switch (context.rs) and syscall_entry (context.rs) are used
+// instead. switch_to_user (declared extern in scheduler.rs) is never called.
 
 pub mod arch;
+pub mod boot_stub;
 pub mod kernel;
 pub mod multiboot;
 pub mod userspace;
@@ -36,10 +62,12 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn kernel_main() -> ! {
+pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
     kernel::io::early_print("\nANKH Kernel v0.1.0\n");
     kernel::io::early_print("[BOOT] Starting...\n");
     arch::boot::init(core::ptr::null());
+    // Enable FPU/SSE early so any floating-point code works
+    unsafe { arch::cpu::enable_fpu_sse(); }
 
     kernel::io::early_print("[TIME] Init...\n");
     kernel::time::init();
@@ -49,6 +77,15 @@ pub extern "C" fn kernel_main() -> ! {
 
     kernel::io::early_print("[HEAP] Init...\n");
     kernel::heap::init(0x400000, 0x400000); // heap at 4MB, safely past kernel binary at 1MB
+
+    kernel::io::early_print("[MEMTIERS] Init...\n");
+    kernel::memory_tiers::tier_init(0x800000, 0x2000000); // 32MB for AI tier pools (weights, kvcache, activation)
+    kernel::neural_mem::neural_sched_init();
+    kernel::vec_search::vec_store_init();
+    kernel::ai_security::ai_sec_init();
+    kernel::intent::intent_init();
+    kernel::self_heal::self_heal_init();
+    kernel::semantic_fs::semantic_fs_init();
 
     kernel::io::early_print("[CAP] Init...\n");
     unsafe {
@@ -76,6 +113,9 @@ pub extern "C" fn kernel_main() -> ! {
     kernel::io::early_print("[TSS] Init...\n");
     arch::tss::init();
 
+    // Enable UART RX interrupt now that TSS and IDT are ready
+    kernel::io::init();
+
     kernel::io::early_print("[SYSCALL] Init...\n");
     arch::context::init_syscall();
 
@@ -95,24 +135,21 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kernel::io::early_print("\n");
 
-    kernel::io::early_print("[APIC] Init...\n");
-    arch::apic::init();
-
-    kernel::io::early_print("[SCHED] Init...\n");
-    kernel::sched::scheduler_init();
-
-    kernel::io::early_print("[GPU] Init...\n");
-    kernel::gpu_cmd::gpu_init();
-
-    // GPU stub self-test (runs during boot, non-fatal)
-    if kernel::gpu_cmd::test_gpu_stub() {
-        kernel::io::early_print("[GPU] Self-test OK\n");
-    } else {
-        kernel::io::early_print("[GPU] Self-test FAILED\n");
-    }
-
     kernel::io::early_print("[PAGING] Setup...\n");
     let _vmm = kernel::paging::VirtualMemoryManager::new(0x100000);
+
+    // Now that VMM maps the APIC page at 0xFEE00000, disable it before enabling interrupts.
+    // The BIOS may leave the APIC enabled with pending vectors that cause a double fault.
+    kernel::io::early_print("[APIC] Disable BIOS APIC...\n");
+    unsafe {
+        let svr = 0xFEE000F0u64 as *mut u32;
+        let val = core::ptr::read_volatile(svr);
+        core::ptr::write_volatile(svr, val & !0x100); // Clear SVR bit 8
+        kernel::io::early_print("[APIC] SVR cleared\n");
+    }
+
+    kernel::io::early_print("[APIC] Init...\n");
+    arch::apic::init();
 
     kernel::io::early_print("[VGA] Init...\n");
     arch::vga::init();
@@ -120,13 +157,57 @@ pub extern "C" fn kernel_main() -> ! {
     kernel::io::early_print("[KBD] Init...\n");
     arch::keyboard::keyboard::init();
 
+    // Probe for VirtIO NIC (QEMU virtio-net-pci)
+    kernel::io::early_print("[VIRTIO] Scanning PCI bus...\n");
+    kernel::pci::pci_scan_all();
+    kernel::io::early_print("[VIRTIO] Probe NIC...\n");
+    if kernel::virtio_net::init() {
+        kernel::io::early_print("[OK] VirtIO NIC ready\n");
+    } else {
+        kernel::io::early_print("[VIRTIO] No NIC found, using loopback\n");
+    }
+
     kernel::io::early_print("[DISK] Init...\n");
-    kernel::disk::init();
+    // ATA probe hangs without -drive flag
+    // kernel::disk::init();
+
+    // Now safe to enable interrupts: APIC is disabled, PIC IRQs unmasked selectively
+    kernel::io::early_print("[IRQ] Mask PIC, sti, unmask timer+keyboard+serial...\n");
+    unsafe {
+        // Mask everything first
+        core::ptr::write_volatile(0x21u16 as *mut u8, 0xFF);
+        core::ptr::write_volatile(0xA1u16 as *mut u8, 0xFF);
+    }
+    // Enable interrupts
+    unsafe { core::arch::asm!("sti"); }
+    // Unmask IRQ0 (timer), IRQ1 (keyboard), IRQ4 (COM1), IRQ11 (VirtIO NIC)
+    unsafe {
+        arch::boot::pic::enable_irq(0);
+        arch::boot::pic::enable_irq(1);
+        arch::boot::pic::enable_irq(4);
+        arch::boot::pic::enable_irq(11); // VirtIO NIC PCI IRQ
+    }
+    kernel::io::early_print("[OK] Interrupts enabled!\n");
 
     arch::vga::print("\nANKH OS v0.1.0 Ready!\n");
     arch::vga::print("Type 'help' for commands\n\n");
 
     kernel::io::early_print("\n[OK] Running!\n");
+
+    // Register shell as task 0 so yield_now() can save/restore its context
+    unsafe {
+        let shell_task_id = kernel::scheduler::SCHEDULER.spawn_kernel(0); // entry=0 (dummy, shell runs from main)
+        if let Some(id) = shell_task_id {
+            kernel::scheduler::SCHEDULER.current_task = id;
+            // Mark as running since shell is already executing
+            if let Some(task) = kernel::scheduler::SCHEDULER.get_task_mut(id) {
+                task.state = kernel::scheduler::TaskState::Running;
+            }
+        }
+        // Spawn background network poller as task 1
+        let net_entry = kernel::net::netpoll_background_task as *const () as usize;
+        kernel::scheduler::SCHEDULER.spawn_kernel(net_entry);
+    }
 
     let mut shell = userspace::shell::shell::Shell::new();
     shell.run();

@@ -1,19 +1,16 @@
 //! RAM Filesystem for ANKH Kernel
 //! A simple in-memory filesystem
 
-use crate::kernel::vfs::{FileType, INode, Permissions};
+use crate::kernel::vfs::{FileSystem, FileType, INode, Permissions};
 
 const RAMFS_MAX_FILES: usize = 256;
-const RAMFS_MAX_DATA: usize = 512 * 1024;
-const RAMFS_MAX_ENTRIES: usize = 64;
+pub const RAMFS_MAX_DATA: usize = 512 * 1024;
 
 pub struct RamFS {
     pub inodes: [Option<INode>; RAMFS_MAX_FILES],
     pub data: [u8; RAMFS_MAX_DATA],
     data_used: usize,
     next_inode: u32,
-    dir_entries: [&'static str; RAMFS_MAX_ENTRIES],
-    dir_count: usize,
 }
 
 impl RamFS {
@@ -23,8 +20,6 @@ impl RamFS {
             data: [0u8; RAMFS_MAX_DATA],
             data_used: 0,
             next_inode: 1,
-            dir_entries: [""; RAMFS_MAX_ENTRIES],
-            dir_count: 0,
         }
     }
 
@@ -116,11 +111,8 @@ impl RamFS {
         Some(self.next_inode - 1)
     }
 
-    fn add_dir_entry(&mut self, name: &str) {
-        if self.dir_count < RAMFS_MAX_ENTRIES {
-            // Simple storage - just store static strings
-            self.dir_count += 1;
-        }
+    fn add_dir_entry(&mut self, _name: &str) {
+        // Directory tracking is handled via inode iteration (list_files/for_each_file)
     }
 
     pub fn read_file(&self, inode_num: u32) -> Option<(usize, usize)> {
@@ -140,13 +132,64 @@ impl RamFS {
         for opt in &mut self.inodes {
             if let Some(ref mut inode) = opt {
                 if inode.inode_num == inode_num && inode.file_type == FileType::File {
-                    if content.len() > inode.size as usize {
+                    let new_size = content.len() as u64;
+                    let start = inode.data;
+                    let end = start + content.len();
+                    // If growing, update data_used
+                    if new_size > inode.size {
+                        let extra = (new_size - inode.size) as usize;
+                        let new_used = self.data_used + extra;
+                        if new_used > RAMFS_MAX_DATA {
+                            return false;
+                        }
+                        self.data_used = new_used;
+                    }
+                    if end > RAMFS_MAX_DATA {
                         return false;
                     }
-                    let start = inode.data;
-                    self.data[start..start + content.len()].copy_from_slice(content);
+                    self.data[start..end].copy_from_slice(content);
                     inode.size = content.len() as u64;
                     return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Create a file with content directly
+    pub fn create_file_with_data(&mut self, name: &str, content: &[u8]) -> bool {
+        if let Some(inum) = self.create_file(name, b"") {
+            // Now find and write the data
+            for opt in &mut self.inodes {
+                if let Some(ref mut inode) = opt {
+                    if inode.inode_num == inum {
+                        let start = inode.data;
+                        let end = start + content.len();
+                        if end <= RAMFS_MAX_DATA {
+                            self.data[start..end].copy_from_slice(content);
+                            inode.size = content.len() as u64;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Overwrite an existing file with new content
+    pub fn overwrite_file(&mut self, name: &str, content: &[u8]) -> bool {
+        for opt in &mut self.inodes {
+            if let Some(ref mut inode) = opt {
+                let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+                if inode_name.trim_end_matches('\0') == name {
+                    let start = inode.data;
+                    let end = start + content.len();
+                    if end <= RAMFS_MAX_DATA {
+                        self.data[start..end].copy_from_slice(content);
+                        inode.size = content.len() as u64;
+                        return true;
+                    }
                 }
             }
         }
@@ -160,6 +203,19 @@ impl RamFS {
                 let inode_name = inode_name.trim_end_matches('\0');
                 if inode_name == name {
                     return Some(*inode);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn find_inode_mut(&mut self, name: &str) -> Option<&mut INode> {
+        for opt in &mut self.inodes {
+            if let Some(ref mut inode) = opt {
+                let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+                let inode_name = inode_name.trim_end_matches('\0');
+                if inode_name == name {
+                    return Some(inode);
                 }
             }
         }
@@ -203,13 +259,71 @@ impl RamFS {
     }
 }
 
+/// Implement the FileSystem trait for RamFS.
+/// This allows VFS to dispatch file operations to RAMFS through mount points.
+impl FileSystem for RamFS {
+    fn name(&self) -> &str {
+        "ramfs"
+    }
+
+    fn mount(&mut self, _device: usize) -> bool {
+        // RAMFS is always ready — no backing device needed
+        true
+    }
+
+    fn sync(&self) -> bool {
+        // RAMFS is in-memory, nothing to sync
+        true
+    }
+
+    fn open(&self, path: &str) -> Option<u32> {
+        self.find_inode(path).map(|inode| inode.inode_num)
+    }
+
+    fn read(&self, inode: u32) -> Option<(usize, usize)> {
+        self.read_file(inode)
+    }
+
+    fn write(&mut self, inode: u32, data: &[u8]) -> bool {
+        self.write_file(inode, data)
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> Option<u32> {
+        self.create_file(path, data)
+    }
+
+    fn mkdir(&mut self, path: &str) -> Option<u32> {
+        self.create_dir(path)
+    }
+
+    fn stat(&self, path: &str) -> Option<INode> {
+        self.find_inode(path)
+    }
+
+    fn create_dev(&mut self, name: &str, file_type: FileType, device_id: u32) -> Option<u32> {
+        self.create_dev(name, file_type, device_id)
+    }
+}
+
 pub static mut RAMFS_INSTANCE: RamFS = RamFS::new();
 
 pub fn init() {
     use crate::kernel::io::early_print;
     unsafe {
-        RAMFS_INSTANCE = RamFS::new();
+        // RAMFS_INSTANCE is already initialized by its static initializer (line 244).
+        // Do NOT call RamFS::new() here — it returns a 512KB struct by value,
+        // creating a temporary on the 32KB kernel stack. Stack overflow → EXC:DB.
         RAMFS_INSTANCE.init_default_files();
+
+        // Create /dev/sda block device node if ATA disk is present.
+        // This is done here (not in vfs::init()) because init_default_files()
+        // must run first to create the "dev" directory. The init order is:
+        //   1. vfs::init()  — mounts RAMFS as root, inits disk driver
+        //   2. ramfs::init() — creates default files AND device nodes
+        if crate::kernel::disk::disk_present() {
+            early_print("[RAMFS] Disk detected, creating /dev/sda block device\n");
+            RAMFS_INSTANCE.create_dev("dev/sda", FileType::BlockDev, 0x0800);
+        }
     }
     early_print("[OK] RAMFS initialized\n");
 }
@@ -281,6 +395,97 @@ where
                     let name = name.trim_end_matches('\0');
                     if !name.is_empty() {
                         f(name, inode.file_type == FileType::Directory);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Delete a file by name. Returns true if found and removed.
+pub fn delete_file(name: &str) -> bool {
+    unsafe {
+        for opt in RAMFS_INSTANCE.inodes.iter_mut() {
+            if let Some(ref mut inode) = opt {
+                let inode_name = core::str::from_utf8_unchecked(&inode.name);
+                if inode_name.trim_end_matches('\0') == name {
+                    // Release data if it's a file
+                    if inode.file_type == FileType::File && inode.size > 0 {
+                        // Data is in the bump allocator — can't free individual blocks,
+                        // but we mark the inode as unused so the slot is reclaimed.
+                    }
+                    *opt = None;
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Delete a directory by name. Only empty directories can be deleted.
+pub fn delete_dir(name: &str) -> bool {
+    unsafe {
+        // Check if directory has children
+        for opt in &RAMFS_INSTANCE.inodes {
+            if let Some(ref inode) = opt {
+                let inode_name = core::str::from_utf8_unchecked(&inode.name);
+                let inode_name = inode_name.trim_end_matches('\0');
+                if !inode_name.is_empty() && inode_name.starts_with(name) && inode_name != name {
+                    return false; // directory not empty
+                }
+            }
+        }
+        // Now delete the directory inode
+        for opt in RAMFS_INSTANCE.inodes.iter_mut() {
+            if let Some(ref mut inode) = opt {
+                let inode_name = core::str::from_utf8_unchecked(&inode.name);
+                if inode_name.trim_end_matches('\0') == name && inode.file_type == FileType::Directory {
+                    *opt = None;
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// List files in a specific directory. dir="" means root.
+pub fn for_each_file_in_dir<F>(dir: &str, mut f: F)
+where
+    F: FnMut(&str, bool),
+{
+    unsafe {
+        for opt in &RAMFS_INSTANCE.inodes {
+            if let Some(ref inode) = opt {
+                if inode.file_type == FileType::Directory || inode.file_type == FileType::File {
+                    let full_name = core::str::from_utf8_unchecked(&inode.name);
+                    let full_name = full_name.trim_end_matches('\0');
+                    if full_name.is_empty() {
+                        continue;
+                    }
+                    if dir.is_empty() {
+                        if !full_name.contains('/') {
+                            f(full_name, inode.file_type == FileType::Directory);
+                        }
+                    } else {
+                        let mut prefix = [0u8; 64];
+                        let dir_bytes = dir.as_bytes();
+                        let mut i = 0;
+                        while i < dir_bytes.len() && i < 63 {
+                            prefix[i] = dir_bytes[i];
+                            i += 1;
+                        }
+                        if !dir.ends_with('/') && i < 63 {
+                            prefix[i] = b'/';
+                            i += 1;
+                        }
+                        let prefix_str = core::str::from_utf8_unchecked(&prefix[..i]);
+                        if let Some(rest) = full_name.strip_prefix(prefix_str) {
+                            if !rest.contains('/') {
+                                f(rest, inode.file_type == FileType::Directory);
+                            }
+                        }
                     }
                 }
             }

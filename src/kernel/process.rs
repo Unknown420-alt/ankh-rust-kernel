@@ -31,7 +31,7 @@ pub const fn default_sig_action(sig: usize) -> SigAction {
 
 /// Bit index for each signal in pending/mask bitfields
 pub const fn sig_bit(sig: usize) -> u32 {
-    1u32 << (sig - 1)
+    if sig == 0 || sig > 32 { 0 } else { 1u32 << (sig - 1) }
 }
 
 pub const SIG_HANDLER_COUNT: usize = 32;
@@ -197,20 +197,38 @@ pub fn get_process_mut_by_index(index: usize) -> Option<&'static mut Process> {
 }
 
 pub fn kill_process(pid: u32, signal: i32) -> bool {
+    let mut should_cleanup = false;
+    let mut should_stop = false;
+    let mut should_continue = false;
+    let mut should_ignore = false;
+    let mut should_terminate = false;
+    
     if let Some(p) = get_process_mut(pid) {
         match signal {
             9 => {
                 // SIGKILL: immediate termination, cannot be caught/blocked
                 p.set_state(ProcessState::Zombie);
-                cleanup_process(pid);
-                return true;
+                should_cleanup = true;
+                should_stop = false;
+                should_continue = false;
+                should_ignore = false;
+                should_terminate = false;
             }
             19 => {
                 // SIGSTOP: immediate stop, cannot be caught/blocked
                 p.set_state(ProcessState::Stopped);
-                return true;
+                should_cleanup = false;
+                should_stop = false;
+                should_continue = false;
+                should_ignore = false;
+                should_terminate = false;
             }
             _ => {
+                should_cleanup = false;
+                should_stop = false;
+                should_continue = false;
+                should_ignore = false;
+                should_terminate = false;
                 // Other signals: queue via notification system
                 let sig = signal as usize;
                 if sig >= 1 && sig < SIG_HANDLER_COUNT {
@@ -238,23 +256,31 @@ pub fn kill_process(pid: u32, signal: i32) -> bool {
                 match action {
                     SigAction::Terminate | SigAction::Core => {
                         p.set_state(ProcessState::Zombie);
-                        cleanup_process(pid);
+                        should_cleanup = true;
                     }
                     SigAction::Stop => {
                         p.set_state(ProcessState::Stopped);
+                        should_stop = true;
                     }
                     SigAction::Continue => {
                         p.set_state(ProcessState::Running);
+                        should_continue = true;
                     }
                     SigAction::Ignore => {
-                        // Nothing to do
+                        should_ignore = true;
                     }
                 }
-                return true;
             }
         }
+    } else {
+        return false;
     }
-    false
+    
+    // Perform cleanup outside of the mutable borrow
+    if should_cleanup {
+        cleanup_process(pid);
+    }
+    true
 }
 
 /// Signal frame on the user stack for signal delivery.
@@ -357,7 +383,7 @@ pub unsafe extern "C" fn signal_check_frame(frame_ptr: *mut usize) {
 
                     // Override saved RIP and RSP in register save area
                     *frame_ptr.add(RIP_SLOT) = handler.handler;
-                    *frame_ptr.add(RSP_SLOT) = base.wrapping_add(40);
+                    *frame_ptr.add(RSP_SLOT) = base.wrapping_add(32);
                     return;
                 }
                 // Default handler

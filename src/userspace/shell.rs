@@ -148,8 +148,8 @@ pub mod shell {
             }
 
             // Auto-start network services and poll for packets
-            crate::kernel::net::tcp_echo_server_start();
-            crate::kernel::net::udp_echo_server_start();
+            crate::userspace::syscall_shim::shim_net_tcp_server();
+            crate::userspace::syscall_shim::shim_net_udp_server();
 
             // Interactive loop
             crate::kernel::io::early_print("[SHELL] Interactive loop started\n");
@@ -158,6 +158,10 @@ pub mod shell {
             while self.running {
                 self.process_key();
                 self.netpoll_packets();
+                // Preemption check: yield to other tasks if timer says so
+                if crate::userspace::syscall_shim::shim_check_preempt() {
+                    crate::userspace::syscall_shim::shim_yield();
+                }
             }
         }
 
@@ -166,7 +170,7 @@ pub mod shell {
             while self.cwd[i] != 0 && i < 64 {
                 i += 1;
             }
-            crate::userspace::syscall_shim::shim_print(
+            crate::kernel::io::early_print(
                 unsafe { core::str::from_utf8_unchecked(&self.cwd[..i]) }
             );
             self.print(" $ ");
@@ -370,19 +374,15 @@ pub mod shell {
             // Handle ls with path — extract last component for flat ramfs
             if cmd_str.starts_with("ls") {
                 let arg = if cmd_str.len() > 2 { cmd_str[3..].trim() } else { "" };
+                let name;
+                let empty;
                 if !arg.is_empty() {
-                    // Strip leading path separators, take last component
-                    let name = arg.rsplit('/').next().unwrap_or(arg);
-                    self.buf_pos = 0;
-                    for (i, b) in name.bytes().enumerate() {
-                        if i < 63 { self.buf[i] = b; }
-                    }
-                    self.buf_pos = name.len();
-                    self.cmd_ls();
-                    self.reset_buffer();
-                    return;
+                    name = arg.rsplit('/').next().unwrap_or(arg);
+                } else {
+                    empty = "";
+                    name = empty;
                 }
-                self.cmd_ls();
+                self.cmd_ls_filtered(name);
                 return;
             }
 
@@ -397,6 +397,22 @@ pub mod shell {
             if cmd_str.starts_with("edit ") {
                 let arg = cmd_str[5..].trim();
                 self.cmd_edit(arg);
+                return;
+            }
+
+            // Handle rm — delete file or directory
+            if cmd_str.starts_with("rm ") {
+                let arg = cmd_str[3..].trim();
+                let name = arg.rsplit('/').next().unwrap_or(arg);
+                if crate::userspace::syscall_shim::shim_unlink(name) {
+                    // deleted
+                } else if crate::userspace::syscall_shim::shim_rmdir(name) {
+                    // removed dir
+                } else {
+                    self.print("rm: ");
+                    self.print(name);
+                    self.println(": No such file or directory");
+                }
                 return;
             }
 
@@ -484,17 +500,17 @@ pub mod shell {
                 "ifconfig" => self.cmd_ifconfig(),
                 "netstat" => self.cmd_netstat(),
                 "tcpserver" => {
-                    crate::kernel::net::tcp_echo_server_start();
-                    crate::kernel::net::tcp_echo_server_tick();
+                    crate::userspace::syscall_shim::shim_net_tcp_server();
+                    crate::userspace::syscall_shim::shim_net_tick();
                     self.println("TCP echo server started on port 7");
                     self.println("Type 'tcptest' to send data to it");
                 },
                 "tcptest" => {
                     self.println("TCP test: sending 'Hello TCP!' to port 7...");
-                    crate::kernel::net::tcp_client_test(7, b"Hello TCP!\n");
-                    crate::kernel::net::tcp_echo_server_tick();
+                    crate::userspace::syscall_shim::shim_net_tcp_send(b"Hello TCP!\n");
+                    crate::userspace::syscall_shim::shim_net_tick();
                     let mut buf = [0u8; 128];
-                    let n = crate::kernel::net::tcp_recv(0, &mut buf);
+                    let n = crate::userspace::syscall_shim::shim_net_tcp_recv(&mut buf);
                     if n > 0 {
                         self.print("TCP received: ");
                         if let Ok(s) = core::str::from_utf8(&buf[..n]) {
@@ -505,16 +521,16 @@ pub mod shell {
                     }
                 },
                 "udpserver" => {
-                    crate::kernel::net::udp_echo_server_start();
+                    crate::userspace::syscall_shim::shim_net_udp_server();
                     self.println("UDP echo server started on port 9");
                     self.println("Type 'udptest' to send data to it");
                 },
                 "udptest" => {
                     self.println("UDP test: sending 'Hello UDP!' to port 9...");
-                    crate::kernel::net::udp_client_test(9, b"Hello UDP!\n");
-                    crate::kernel::net::udp_echo_server_tick();
+                    crate::userspace::syscall_shim::shim_net_udp_send(b"Hello UDP!\n");
+                    crate::userspace::syscall_shim::shim_net_tick();
                     let mut buf = [0u8; 128];
-                    let (n, _ip, _port) = crate::kernel::net::udp_recv(0, &mut buf);
+                    let n = crate::userspace::syscall_shim::shim_net_udp_recv(&mut buf);
                     if n > 0 {
                         self.print("UDP received: ");
                         if let Ok(s) = core::str::from_utf8(&buf[..n]) {
@@ -530,13 +546,188 @@ pub mod shell {
                 "ifdown" => {
                     self.println("Shutting down VirtIO NIC...");
                     // Reset VirtIO device status to 0
-                    unsafe {
-                        if crate::kernel::virtio_net::is_initialized() {
-                            crate::kernel::io::early_print("[VIRTIO] Shutting down\n");
-                        } else {
-                            self.println("No VirtIO NIC active");
+                    if crate::userspace::syscall_shim::shim_net_is_initialized() {
+                        crate::kernel::io::early_print("[VIRTIO] Shutting down\n");
+                    } else {
+                        self.println("No VirtIO NIC active");
+                    }
+                },
+                "neural" => {
+                    let stats = crate::userspace::syscall_shim::shim_neural_stats();
+                    self.println("Neural Memory Scheduler:");
+                    self.print("  Events recorded: ");
+                    self.println(u64_to_str(stats.events_recorded as u64));
+                    self.print("  Inferences: ");
+                    self.println(u64_to_str(stats.inferences));
+                    self.print("  Migrations: ");
+                    self.println(u64_to_str(stats.migrations));
+                    self.print("  Last prediction tier: ");
+                    let tier_name = match stats.last_tier {
+                        0 => "Weights",
+                        1 => "KVCache",
+                        2 => "Activation",
+                        _ => "Default",
+                    };
+                    self.println(tier_name);
+                    self.print("  Confidence: ");
+                    self.println(u64_to_str(stats.last_confidence as u64));
+                    self.print("  Hidden state active units: ");
+                    self.println(u64_to_str(stats.hidden_nonzero as u64));
+                    self.print("  Inference count (RNN): ");
+                    self.println(u64_to_str(stats.inferences));
+                },
+                "vec" => {
+                    // Demo: store 3 vectors and search for nearest (i16 Q1000 fixed-point)
+                    let v1 = [1000i16, 0, 0, 0];
+                    let v2 = [0i16, 1000, 0, 0];
+                    let v3 = [900i16, 100, 0, 0]; // close to v1
+                    crate::userspace::syscall_shim::shim_vec_store(1, 4, &v1);
+                    crate::userspace::syscall_shim::shim_vec_store(2, 4, &v2);
+                    crate::userspace::syscall_shim::shim_vec_store(3, 4, &v3);
+                    self.println("Stored 3 vectors (id=1,2,3, dim=4)");
+                    // Search for nearest to [950, 50, 0, 0]
+                    let query = [950i16, 50, 0, 0];
+                    let mut results = [
+                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+                        crate::userspace::syscall_shim::ShimSearchResult { id: 0, distance: 0 },
+                    ];
+                    let n = crate::userspace::syscall_shim::shim_vec_search(&query, 3, &mut results);
+                    self.print("Search results (");
+                    self.print(u64_to_str(n as u64));
+                    self.println("):");
+                    for i in 0..n {
+                        self.print("  id=");
+                        self.print(u64_to_str(results[i].id));
+                        self.print(" dist_sq=");
+                        self.println(u64_to_str(results[i].distance as u64));
+                    }
+                    let stats = crate::kernel::vec_search::vec_stats();
+                    self.print("Store: ");
+                    self.print(u64_to_str(stats.store_count));
+                    self.print(" Search: ");
+                    self.println(u64_to_str(stats.search_count));
+                },
+                "security" => {
+                    let (checks, grants, denies, monitored) = crate::userspace::syscall_shim::shim_ai_sec_totals();
+                    self.println("AI-Mediated Security Engine:");
+                    self.print("  Total checks: ");
+                    self.println(u64_to_str(checks));
+                    self.print("  Grants: ");
+                    self.println(u64_to_str(grants));
+                    self.print("  Denies: ");
+                    self.println(u64_to_str(denies));
+                    self.print("  Monitored: ");
+                    self.println(u64_to_str(monitored));
+                    self.println("  Classifier: 4-level decision tree (15 nodes)");
+                    self.println("  Features: reputation, violation rate, syscall rate,");
+                    self.println("            resource pressure, age, request type");
+                    // Demo: evaluate some test requests
+                    self.println("\n  Demo evaluations:");
+                    let r1 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 0, 50); // read, low pressure
+                    self.print("    PID 1 READ  low-pressure: ");
+                    self.println(match r1 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
+                    let r2 = crate::userspace::syscall_shim::shim_ai_sec_eval(1, 3, 220); // network, high pressure
+                    self.print("    PID 1 NET   high-pressure: ");
+                    self.println(match r2 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
+                    let r3 = crate::userspace::syscall_shim::shim_ai_sec_eval(99, 2, 50); // exec, new process
+                    self.print("    PID 99 EXEC  low-pressure: ");
+                    self.println(match r3 { 0 => "ALLOW", 1 => "DENY", 2 => "MONITOR", _ => "UNKNOWN" });
+                },
+                "intent" => {
+                    self.println("Intent-Based Syscall Interface:");
+                    self.println("  Demo: parsing intent strings into syscall sequences\n");
+                    // Demo: parse and display several intents
+                    let demos = ["retrieve report.pdf", "store data config.json", "search neural patterns", "check system status", "transform input output"];
+                    for demo in demos {
+                        self.print("  \"");
+                        self.print(demo);
+                        self.print("\" -> ");
+                        let (intent, resolved) = crate::kernel::intent::intent_process(demo);
+                        self.print(intent.intent_type.name());
+                        self.print(" [");
+                        self.print(u64_to_str(resolved.step_count as u64));
+                        self.print(" steps");
+                        if resolved.optimized {
+                            self.print(", OPTIMIZED");
+                        }
+                        self.print("] conf=");
+                        self.println(u64_to_str(intent.confidence as u64));
+                    }
+                    let stats = crate::kernel::intent::intent_stats();
+                    self.println("\n  Cache stats:");
+                    self.print("    Total intents: ");
+                    self.println(u64_to_str(stats.total_intents));
+                    self.print("    Cache hits: ");
+                    self.println(u64_to_str(stats.cache_hits));
+                    self.print("    Cache misses: ");
+                    self.println(u64_to_str(stats.cache_misses));
+                    self.print("    Optimized: ");
+                    self.println(u64_to_str(stats.optimized));
+                    self.print("    Cache capacity: ");
+                    self.println(u64_to_str(stats.cache_size as u64));
+                },
+                "selfheal" => {
+                    let (checks, corruptions, recoveries, health) = crate::kernel::self_heal::self_heal_stats();
+                    let mod_count = crate::kernel::self_heal::self_heal_module_count();
+                    self.println("Self-Healing Kernel:");
+                    self.print("  Modules monitored: ");
+                    self.println(u64_to_str(mod_count as u64));
+                    self.print("  Integrity checks: ");
+                    self.println(u64_to_str(checks));
+                    self.print("  Corruptions found: ");
+                    self.println(u64_to_str(corruptions));
+                    self.print("  Recoveries: ");
+                    self.println(u64_to_str(recoveries));
+                    self.print("  Global health: ");
+                    self.println(u64_to_str(health as u64));
+                    // Register current shell code region for monitoring
+                    crate::kernel::self_heal::self_heal_register(
+                        "shell_loop", self as *const Self as usize, 4096);
+                    self.println("  [Registered shell_loop for monitoring]");
+                },
+                "semsearch" => {
+                    // Demo: index files and perform semantic search
+                    self.println("Semantic File System:");
+                    // Index some demo files
+                    let demos: [(&str, &str); 4] = [
+                        ("hello.txt", "hello world from ANKH kernel"),
+                        ("note.txt", "important notes about the system"),
+                        ("report.txt", "quarterly revenue report shows growth"),
+                        ("readme.txt", "welcome to ANKH OS kernel"),
+                    ];
+                    for (name, content) in demos {
+                        crate::kernel::semantic_fs::sem_index_file(
+                            name.len() as u32, name, content.as_bytes());
+                    }
+                    self.println("  Indexed 4 files\n");
+
+                    // Search for similar content
+                    let queries = ["kernel", "report", "notes"];
+                    for q in queries {
+                        self.print("  Search: \"");
+                        self.print(q);
+                        self.println("\"");
+                        let mut results = [crate::kernel::semantic_fs::SemResult {
+                            file_id: 0, name: [0; 64], name_len: 0, size: 0, distance: 0,
+                        }; 4];
+                        let n = crate::kernel::semantic_fs::sem_search(q, 4, &mut results);
+                        for i in 0..n {
+                            let rname = unsafe {
+                                core::str::from_utf8_unchecked(&results[i].name[..results[i].name_len])
+                            };
+                            self.print("    -> ");
+                            self.print(rname);
+                            self.print(" (dist=");
+                            self.println(u64_to_str(results[i].distance as u64));
                         }
                     }
+                    let stats = crate::kernel::semantic_fs::sem_stats();
+                    self.println("\n  Stats:");
+                    self.print("    Files indexed: ");
+                    self.println(u64_to_str(stats.count as u64));
+                    self.print("    Searches: ");
+                    self.println(u64_to_str(stats.total_searches));
                 },
                 _ => {
                     self.print("Unknown command: ");
@@ -556,6 +747,7 @@ pub mod shell {
             self.println("ANKH OS Commands:");
             self.println("  help     - Show this help");
             self.println("  ls       - List files");
+            self.println("  rm <file>- Delete file or directory");
             self.println("  cd <dir> - Change directory");
             self.println("  pwd      - Print working directory");
             self.println("  mkdir    - Create directory");
@@ -580,6 +772,12 @@ pub mod shell {
             self.println("  udptest  - Send test data to UDP echo server");
             self.println("  netpoll  - Process incoming network packets");
             self.println("  ifdown   - Shut down VirtIO NIC");
+            self.println("  neural   - Show Neural Memory Scheduler stats");
+            self.println("  vec      - Demo vector search engine");
+            self.println("  security - Show AI-Mediated Security stats");
+            self.println("  intent   - Demo Intent-Based Syscall Interface");
+            self.println("  selfheal - Show Self-Healing Kernel status");
+            self.println("  semsearch - Demo Semantic File System search");
             self.println("  exit     - Exit shell");
             self.println("  reboot   - Reboot system");
             self.println("  halt     - Halt system");
@@ -589,17 +787,34 @@ pub mod shell {
         }
 
         fn cmd_ls(&self) {
+            self.cmd_ls_filtered("");
+        }
+
+        fn cmd_ls_filtered(&self, dir: &str) {
             let mut has_files = false;
-            crate::kernel::ramfs::for_each_file(|name, is_dir| {
-                has_files = true;
-                if is_dir {
-                    self.print(name);
-                    self.print("/ ");
-                } else {
-                    self.print(name);
-                    self.print(" ");
-                }
-            });
+            if dir.is_empty() {
+                crate::kernel::ramfs::for_each_file(|name, is_dir| {
+                    has_files = true;
+                    if is_dir {
+                        self.print(name);
+                        self.print("/ ");
+                    } else {
+                        self.print(name);
+                        self.print(" ");
+                    }
+                });
+            } else {
+                crate::kernel::ramfs::for_each_file_in_dir(dir, |name, is_dir| {
+                    has_files = true;
+                    if is_dir {
+                        self.print(name);
+                        self.print("/ ");
+                    } else {
+                        self.print(name);
+                        self.print(" ");
+                    }
+                });
+            }
             if !has_files {
                 self.println("(no files)");
             } else {
@@ -632,9 +847,7 @@ pub mod shell {
         }
 
         fn cmd_clear(&self) {
-            unsafe {
-                crate::arch::vga::clear();
-            }
+            crate::userspace::syscall_shim::shim_vga_clear();
         }
 
         fn cmd_echo(&self) {
@@ -988,30 +1201,14 @@ pub mod shell {
         }
 
         fn cmd_ps(&self) {
-            self.println("PID  STATE     VIRT      PHYS     NAME");
-            for i in 0..crate::kernel::process::MAX_PROCESSES {
-                if let Some(p) = crate::kernel::process::get_process_by_index(i) {
-                    let pid_str = u64_to_str(p.pid as u64);
-                    let state_str = match p.state {
-                        crate::kernel::process::ProcessState::Running => "RUNNING",
-                        crate::kernel::process::ProcessState::Sleeping => "SLEEP",
-                        crate::kernel::process::ProcessState::Stopped => "STOP",
-                        crate::kernel::process::ProcessState::Zombie => "ZOMBIE",
-                        crate::kernel::process::ProcessState::Created => "CREATED",
-                    };
-                    let name_len = p.name.iter().position(|&c| c == 0).unwrap_or(64);
-                    let name_str = unsafe { core::str::from_utf8_unchecked(&p.name[..name_len]) };
-
-                    self.print(pid_str);
-                    self.print("    ");
-                    self.print(state_str);
-                    self.print("  ");
-                    self.print(u64_to_str(p.virtual_memory as u64));
-                    self.print("   ");
-                    self.print(u64_to_str(p.physical_memory as u64));
-                    self.print("  ");
-                    self.println(name_str);
+            let mut buf = [0u8; 2048];
+            let n = crate::userspace::syscall_shim::shim_ps(&mut buf);
+            if n > 0 {
+                if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+                    self.print(s);
                 }
+            } else {
+                self.println("ps: no process information available");
             }
         }
 
@@ -1034,7 +1231,8 @@ pub mod shell {
             self.print("PING ");
             self.println(target_str);
 
-            let my_ip = crate::kernel::net::get_ip();
+            let my_ip_arr = crate::userspace::syscall_shim::shim_net_get_ip();
+            let my_ip = crate::kernel::net::IpAddress::new(my_ip_arr[0], my_ip_arr[1], my_ip_arr[2], my_ip_arr[3]);
             self.print("From ");
             self.println(my_ip.to_string());
 
@@ -1042,11 +1240,11 @@ pub mod shell {
             let mut total_ms: u64 = 0;
 
             for seq in 0u16..4 {
-                let start = crate::kernel::time::get_uptime_ms();
-                let ok = crate::kernel::net::ping_send(target, 0x414B, seq);
+                let start = crate::userspace::syscall_shim::shim_get_uptime_ms();
+                let ok = crate::userspace::syscall_shim::shim_net_ping(target.0, seq);
                 if ok {
                     // On loopback, reply is instant — simulate a small delay
-                    let elapsed = crate::kernel::time::get_uptime_ms().wrapping_sub(start);
+                    let elapsed = crate::userspace::syscall_shim::shim_get_uptime_ms().wrapping_sub(start);
                     received += 1;
                     total_ms += elapsed;
 
@@ -1078,8 +1276,10 @@ pub mod shell {
 
         /// ifconfig — show network interface configuration
         fn cmd_ifconfig(&self) {
-            let ip = crate::kernel::net::get_ip();
-            let mac = crate::kernel::net::get_mac();
+            let ip_arr = crate::userspace::syscall_shim::shim_net_get_ip();
+            let ip = crate::kernel::net::IpAddress::new(ip_arr[0], ip_arr[1], ip_arr[2], ip_arr[3]);
+            let mac_arr = crate::userspace::syscall_shim::shim_net_get_mac();
+            let mac = crate::kernel::net::MacAddress(mac_arr);
             let mask = crate::kernel::net::IpAddress::new(255, 255, 255, 0);
 
             self.println("lo: flags=41<UP,RUNNING>  MTU 65536");
@@ -1101,7 +1301,7 @@ pub mod shell {
             self.println("");
             self.println("ICMP Statistics:");
             self.println("  4 transmitted, 4 received, 0% loss");
-            if crate::kernel::virtio_net::is_initialized() {
+            if crate::userspace::syscall_shim::shim_net_is_initialized() {
                 self.println("  VirtIO NIC: active");
             } else {
                 self.println("  VirtIO NIC: not found (loopback only)");
@@ -1110,116 +1310,7 @@ pub mod shell {
 
         /// Poll for incoming network packets and dispatch to protocol handlers
         fn netpoll_packets(&self) {
-            let mut buf = [0u8; 2048];
-            let mut processed = 0u32;
-
-            // Process up to 16 packets per poll
-            for _ in 0..16 {
-                let n = match crate::kernel::net::recv(&mut buf) {
-                    Some(n) => n,
-                    None => break,
-                };
-
-                if n < 14 {
-                    continue;
-                }
-
-                let eth_type = ((buf[12] as u16) << 8) | (buf[13] as u16);
-                let ip_start = 14;
-
-                match eth_type {
-                    0x0800 => {
-                        // IPv4
-                        if n < ip_start + 20 {
-                            continue;
-                        }
-                        let proto = buf[ip_start + 9];
-                        let src_ip = crate::kernel::net::IpAddress::new(
-                            buf[ip_start + 12], buf[ip_start + 13],
-                            buf[ip_start + 14], buf[ip_start + 15],
-                        );
-                        let dst_ip = crate::kernel::net::IpAddress::new(
-                            buf[ip_start + 16], buf[ip_start + 17],
-                            buf[ip_start + 18], buf[ip_start + 19],
-                        );
-
-                        match proto {
-                            1 => {
-                                // ICMP
-                                let icmp_start = ip_start + 20;
-                                if n > icmp_start + 8 {
-                                    let type_code = buf[icmp_start];
-                                    if type_code == 8 {
-                                        if let Some(reply) = crate::kernel::net::handle_icmp_echo(
-                                            &buf[icmp_start..],
-                                        ) {
-                                            crate::kernel::net::send(&reply);
-                                        }
-                                    }
-                                }
-                            }
-                            6 => {
-                                // TCP
-                                let tcp_start = ip_start + 20;
-                                let ip_total_len = ((buf[ip_start + 2] as u16) << 8) | (buf[ip_start + 3] as u16);
-                                if n > tcp_start + 20 {
-                                    crate::kernel::net::tcp_handle_segment(
-                                        src_ip, dst_ip, &buf[tcp_start..], ip_total_len,
-                                    );
-                                }
-                            }
-                            17 => {
-                                // UDP
-                                let udp_start = ip_start + 20;
-                                if n > udp_start + 8 {
-                                    crate::kernel::net::udp_handle_segment(
-                                        src_ip, &buf[udp_start..],
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    0x0806 => {
-                        if n >= 42 {
-                            let arp_op = ((buf[20] as u16) << 8) | (buf[21] as u16);
-                            let sender_ip = crate::kernel::net::IpAddress::new(
-                                buf[28], buf[29], buf[30], buf[31],
-                            );
-                            let sender_mac = crate::kernel::net::MacAddress([buf[22], buf[23], buf[24], buf[25], buf[26], buf[27]]);
-                            unsafe { crate::kernel::net::arp::ARP_CACHE.update(sender_ip, sender_mac); }
-                            if arp_op == 1 {
-                                let my_ip = crate::kernel::net::get_ip();
-                                let target_ip = crate::kernel::net::IpAddress::new(
-                                    buf[38], buf[39], buf[40], buf[41],
-                                );
-                                if target_ip.0 == my_ip.0 {
-                                    let my_mac = crate::kernel::net::get_mac();
-                                    let mut reply = [0u8; 60];
-                                    reply[0..6].copy_from_slice(&sender_mac.0);
-                                    reply[6..12].copy_from_slice(&my_mac.0);
-                                    reply[12] = 0x08; reply[13] = 0x06;
-                                    reply[14] = 0x00; reply[15] = 0x01;
-                                    reply[16] = 0x08; reply[17] = 0x00;
-                                    reply[18] = 6;   reply[19] = 4;
-                                    reply[20] = 0x00; reply[21] = 0x02;
-                                    reply[22..28].copy_from_slice(&my_mac.0);
-                                    reply[28..32].copy_from_slice(&my_ip.0);
-                                    reply[32..38].copy_from_slice(&sender_mac.0);
-                                    reply[38..42].copy_from_slice(&sender_ip.0);
-                                    crate::kernel::net::send(&reply);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                processed += 1;
-            }
-
-            // Also tick TCP and UDP echo servers
-            crate::kernel::net::tcp_echo_server_tick();
-            crate::kernel::net::udp_echo_server_tick();
+            crate::userspace::syscall_shim::shim_net_poll();
         }
 
         fn cmd_kill(&self, pid_str: &str) {

@@ -80,15 +80,30 @@ pub struct PageTable {
 }
 
 impl PageTable {
+    /// Allocate a new page table from the kernel heap, 4096-byte aligned.
+    /// Each call returns a distinct instance, enabling per-process page tables.
     pub fn new() -> &'static mut PageTable {
-        static mut PML4: PageTable = PageTable {
-            entries: [PageTableEntry { bits: 0 }; 512],
-        };
-        unsafe {
-            for entry in &mut PML4.entries {
-                *entry = PageTableEntry { bits: 0 };
+        let raw = crate::kernel::heap::kmalloc(4096 + 4096) as usize;
+        if raw == 0 {
+            // Fallback: use static for early boot before heap is available
+            static mut PML4: PageTable = PageTable {
+                entries: [PageTableEntry { bits: 0 }; 512],
+            };
+            unsafe { &mut PML4 }
+        } else {
+            let aligned = (raw + 4095) & !4095;
+            let pt = aligned as *mut PageTable;
+            unsafe {
+                (*pt).zero();
+                &mut *pt
             }
-            &mut PML4
+        }
+    }
+
+    /// Zero all 512 entries.
+    pub fn zero(&mut self) {
+        for entry in self.entries.iter_mut() {
+            entry.bits = 0;
         }
     }
 
@@ -105,10 +120,17 @@ pub struct PageDirectoryPointerTable {
 
 impl PageDirectoryPointerTable {
     pub fn new() -> &'static mut PageDirectoryPointerTable {
-        static mut PDPT: PageDirectoryPointerTable = PageDirectoryPointerTable {
-            entries: [PageTableEntry { bits: 0 }; 512],
-        };
-        unsafe { &mut PDPT }
+        let raw = crate::kernel::heap::kmalloc(4096 + 4096) as usize;
+        if raw == 0 {
+            static mut PDPT: PageDirectoryPointerTable = PageDirectoryPointerTable {
+                entries: [PageTableEntry { bits: 0 }; 512],
+            };
+            unsafe { &mut PDPT }
+        } else {
+            let aligned = (raw + 4095) & !4095;
+            let pt = aligned as *mut PageDirectoryPointerTable;
+            unsafe { &mut *pt }
+        }
     }
 
     pub fn entry(&mut self, idx: usize) -> &mut PageTableEntry {
@@ -124,14 +146,26 @@ pub struct PageDirectory {
 
 impl PageDirectory {
     pub fn new() -> &'static mut PageDirectory {
-        static mut PD: PageDirectory = PageDirectory {
-            entries: [PageTableEntry { bits: 0 }; 512],
-        };
-        unsafe {
-            for entry in &mut PD.entries {
-                *entry = PageTableEntry { bits: 0 };
+        let raw = crate::kernel::heap::kmalloc(4096 + 4096) as usize;
+        if raw == 0 {
+            static mut PD: PageDirectory = PageDirectory {
+                entries: [PageTableEntry { bits: 0 }; 512],
+            };
+            unsafe { &mut PD }
+        } else {
+            let aligned = (raw + 4095) & !4095;
+            let pd = aligned as *mut PageDirectory;
+            unsafe {
+                (*pd).zero();
+                &mut *pd
             }
-            &mut PD
+        }
+    }
+
+    /// Zero all 512 entries.
+    pub fn zero(&mut self) {
+        for entry in self.entries.iter_mut() {
+            entry.bits = 0;
         }
     }
 
@@ -168,13 +202,6 @@ impl VirtualMemoryManager {
                 PteFlags::PRESENT | PteFlags::WRITABLE,
             ));
 
-            // PML4[256] -> PDPT for user space (0x40000000 / 512GB = 0x80000000 / 1GB)
-            // In x86_64, PML4 index 256 (0x100) maps to the lower half of virtual memory
-            pml4_ref.entry(256).write(PageTableEntry::new(
-                pd_user,
-                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER,
-            ));
-
             // PDP[0] -> PD[0] (kernel)
             pdpt_ref.entry(0).write(PageTableEntry::new(
                 pd,
@@ -189,14 +216,35 @@ impl VirtualMemoryManager {
                 ));
             }
 
-            // Map user space (0x400000 - 0x80000000) with 2MB pages
-            // This gives user programs 2GB of addressable space
-            for i in 0..256 {
-                let vaddr = 0x400000 + i * 0x200000;
-                let paddr = 0x400000 + i * 0x200000;
-                pd_user_ref.entry(i).write(PageTableEntry::new(
-                    paddr,
-                    PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER | PteFlags::HUGE_PAGE,
+            // Map LAPIC MMIO at 0xFEE00000
+            // PDPT[3] covers virtual 3-4GB. Point it to the same kernel PD —
+            // entries 0-3 map 0-8MB, entry 0x1F7 maps LAPIC. No conflict.
+            pdpt_ref.entry(3).write(PageTableEntry::new(
+                pd,
+                PteFlags::PRESENT | PteFlags::WRITABLE,
+            ));
+            // 0xFEE00000 is in PDPT[3] range. PD index = (0xFEE00000 - 0xC0000000) / 0x200000 = 0x1F7
+            pd_ref.entry(0x1F7).write(PageTableEntry::new(
+                0xFEE00000,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
+            ));
+            // 0xFEC00000 is in PDPT[3] range. PD index = (0xFEC00000 - 0xC0000000) / 0x200000 = 0x1F6
+            pd_ref.entry(0x1F6).write(PageTableEntry::new(
+                0xFEC00000,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
+            ));
+            // 0xFEA00000 for VirtIO MMIO BAR (covers 0xFEA00000-0xFEBFFFFF)
+            // PD index = (0xFEA00000 - 0xC0000000) / 0x200000 = 0x1F5
+            pd_ref.entry(0x1F5).write(PageTableEntry::new(
+                0xFEA00000,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
+            ));
+            // Map 0xFE000000-0xFFE00000 (several 2MB pages for QEMU MMIO BARs)
+            for i in 0x1F0..0x1FFu32 {
+                let phys = 0xC0000000usize + (i as usize) * 0x200000;
+                pd_ref.entry(i as usize).write(PageTableEntry::new(
+                    phys,
+                    PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
                 ));
             }
 
@@ -219,12 +267,16 @@ impl VirtualMemoryManager {
 /// - Kernel space mappings (copy from kernel PML4)
 /// - User space mappings (unique per process)
 pub fn create_process_pml4(kernel_pml4_phys: usize) -> usize {
-    // Allocate page for PML4
-    let pml4_virt = crate::kernel::heap::kmalloc(4096) as usize;
+    // Allocate page for PML4 with 4096-byte alignment required by CR3.
+    // Allocate extra space to handle alignment, then return the aligned address.
+    let raw = crate::kernel::heap::kmalloc(4096 + 4096) as usize;
     
-    if pml4_virt == 0 {
+    if raw == 0 {
         return 0; // Allocation failed
     }
+    
+    // Align to 4096-byte boundary
+    let pml4_virt = (raw + 4095) & !4095;
     
     unsafe {
         // Zero the PML4
@@ -301,4 +353,116 @@ pub unsafe fn destroy_process_pml4(cr3: usize) {
     crate::kernel::io::early_print("[PAGING] Destroyed process PML4: ");
     crate::kernel::io::early_print_hex(cr3);
     crate::kernel::io::early_print("\n");
+}
+
+/// Physical page allocator — bump allocator after 32MB (tier pool end).
+/// Returns a 4KB-aligned physical address of a fresh page, or 0 on OOM.
+fn alloc_phys_page() -> usize {
+    static mut NEXT_FREE: usize = 0x2000000; // Start after tier pools (32MB)
+    unsafe {
+        let addr = NEXT_FREE;
+        NEXT_FREE += 0x1000; // 4KB page
+        // Safety: don't allocate into mapped MMIO space (0xFExxxxxx)
+        if addr >= 0xF0000000 {
+            return 0;
+        }
+        // Zero the page
+        let ptr = addr as *mut u8;
+        for i in 0..4096 {
+            core::ptr::write_volatile(ptr.add(i), 0);
+        }
+        addr
+    }
+}
+
+/// Map a 4KB page at virtual address `virt` to a fresh physical page in the current PML4.
+/// Returns true on success, false on OOM or invalid address.
+pub fn map_page(virt: usize) -> bool {
+    let phys = alloc_phys_page();
+    if phys == 0 {
+        return false;
+    }
+
+    let pml4_idx = (virt >> 39) & 0x1FF;
+    let pdpt_idx = (virt >> 30) & 0x1FF;
+    let pd_idx   = (virt >> 21) & 0x1FF;
+    let pt_idx   = (virt >> 12) & 0x1FF;
+
+    unsafe {
+        let cr2_val: u64;
+        core::arch::asm!("mov {}, cr3", out(reg) cr2_val);
+        let pml4_phys = cr2_val as usize;
+
+        let pml4 = &mut *(pml4_phys as *mut PageTable);
+
+        // Ensure PML4 entry exists
+        if !pml4.entry(pml4_idx).is_present() {
+            let pdpt = PageDirectoryPointerTable::new() as *mut PageDirectoryPointerTable as usize;
+            pml4.entry(pml4_idx).write(PageTableEntry::new(
+                pdpt,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER,
+            ));
+        }
+        let pdpt = &mut *(pml4.entry(pml4_idx).address() as *mut PageDirectoryPointerTable);
+
+        // Ensure PDPT entry exists
+        if !pdpt.entry(pdpt_idx).is_present() {
+            let pd = PageDirectory::new() as *mut PageDirectory as usize;
+            pdpt.entry(pdpt_idx).write(PageTableEntry::new(
+                pd,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER,
+            ));
+        }
+        let pd = &mut *(pdpt.entry(pdpt_idx).address() as *mut PageDirectory);
+
+        // Ensure PD entry exists (not huge page)
+        if !pd.entry(pd_idx).is_present() {
+            let pt = PageTable::new() as *mut PageTable as usize;
+            pd.entry(pd_idx).write(PageTableEntry::new(
+                pt,
+                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER,
+            ));
+        }
+        let pt = &mut *(pd.entry(pd_idx).address() as *mut PageTable);
+
+        // Map the final page
+        pt.entry(pt_idx).write(PageTableEntry::new(
+            phys,
+            PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::USER,
+        ));
+    }
+
+    true
+}
+
+/// Handle a page fault. Returns true if the fault was handled, false if it should panic.
+pub fn handle_page_fault(virt_addr: usize, error_code: u64) -> bool {
+    // Error code bits: 0=present, 1=write, 2=user, 4=reserved_write, 5=instruction_fetch
+    let was_present = error_code & 1 != 0;
+    let was_write   = error_code & 2 != 0;
+    let was_user    = error_code & 4 != 0;
+
+    // Present page + write = protection fault (write to read-only page)
+    if was_present && was_write {
+        return false; // Can't fix protection faults
+    }
+
+    // Present page + other = just return (spurious or access bit)
+    if was_present {
+        return true;
+    }
+
+    // Not-present page: try to map it
+
+    // Kernel space (high addresses >= 0xFFFF800000000000 or < 0x8000000)
+    if virt_addr < 0x8000000 || virt_addr >= 0xFFFF_8000_0000_0000 {
+        return false; // Kernel fault = bug
+    }
+
+    // User space: try to lazily map a page
+    if map_page(virt_addr) {
+        return true;
+    }
+
+    false
 }

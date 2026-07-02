@@ -67,6 +67,53 @@ pub const SYS_AI_KVCACHE_RESERVE: usize = 266;
 pub const SYS_AI_INFERENCE_STEP: usize = 267;
 pub const SYS_GPU_GET_STATS: usize = 268;
 
+// ---------------------------------------------------------------------------
+// ANKH extension syscalls — networking, process, AI, serial
+// ---------------------------------------------------------------------------
+
+// Network syscalls (300+)
+pub const SYS_NET_RECV: usize = 300;      // recv raw packet
+pub const SYS_NET_SEND: usize = 301;      // send raw packet
+pub const SYS_NET_GET_IP: usize = 302;    // get interface IP
+pub const SYS_NET_GET_MAC: usize = 303;   // get interface MAC
+pub const SYS_NET_PING: usize = 304;      // ICMP echo request
+pub const SYS_NET_TCP_SRV: usize = 305;   // start TCP echo server
+pub const SYS_NET_UDP_SRV: usize = 306;   // start UDP echo server
+pub const SYS_NET_TCP_RECV: usize = 307;  // TCP recv
+pub const SYS_NET_UDP_RECV: usize = 308;  // UDP recv
+pub const SYS_NET_TCP_SEND: usize = 309;  // TCP send (client test)
+pub const SYS_NET_UDP_SEND: usize = 310;  // UDP send (client test)
+pub const SYS_NET_POLL: usize = 311;      // process network packets
+pub const SYS_NET_IFDOWN: usize = 312;    // shut down NIC
+pub const SYS_NET_IFINIT: usize = 313;    // check NIC initialized
+pub const SYS_NET_TICK: usize = 314;      // echo server tick
+
+// Process syscalls (320+)
+pub const SYS_PS: usize = 320;            // list processes
+
+// Time syscalls (330+)
+pub const SYS_GET_UPTIME_MS: usize = 330; // get uptime in ms
+pub const SYS_SLEEP_MS: usize = 331;      // sleep for N ms
+pub const SYS_SCHED_YIELD: usize = 332;   // yield to scheduler
+pub const SYS_CHECK_PREEMPT: usize = 333; // check preemption flag
+
+// AI syscalls (340+)
+pub const SYS_NEURAL_STATS: usize = 340;  // neural memory scheduler stats
+pub const SYS_VEC_STORE: usize = 341;     // store vector
+pub const SYS_VEC_SEARCH: usize = 342;    // search vectors
+pub const SYS_VEC_STATS: usize = 343;     // vector store stats
+pub const SYS_VEC_DELETE: usize = 344;    // delete vector
+pub const SYS_AI_SEC_EVAL: usize = 345;   // evaluate capability request
+pub const SYS_AI_SEC_TOTALS: usize = 346; // get security engine totals
+
+// Console syscalls (350+)
+pub const SYS_VGA_CLEAR: usize = 350;     // clear VGA screen
+
+// Intent syscalls (360+)
+pub const SYS_INTENT_PARSE: usize = 360;  // parse intent string
+pub const SYS_INTENT_EXEC: usize = 361;   // parse + resolve + return steps
+pub const SYS_INTENT_STATS: usize = 362;  // intent engine statistics
+
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
@@ -173,6 +220,7 @@ pub struct FileDescriptor {
     pub offset: u64,
     pub inode: u32,
     pub is_tty: bool,
+    pub is_pipe: bool,
 }
 
 impl FileDescriptor {
@@ -182,6 +230,7 @@ impl FileDescriptor {
             offset: 0,
             inode: 0,
             is_tty: false,
+            is_pipe: false,
         }
     }
 }
@@ -324,6 +373,7 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
                         offset: 0,
                         inode,
                         is_tty: false,
+                        is_pipe: false,
                     },
                 );
                 return fd as isize;
@@ -341,6 +391,7 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
                             offset: 0,
                             inode: inum,
                             is_tty: false,
+                            is_pipe: false,
                         },
                     );
                     return fd as isize;
@@ -365,6 +416,15 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
         return 0;
     }
 
+    // Pipe FD: redirect to pipe read
+    if file.is_pipe {
+        let buffer = unsafe { core::slice::from_raw_parts_mut(buf, count) };
+        return match crate::kernel::ipc::read_pipe(file.inode as usize, buffer) {
+            Some(n) => n as isize,
+            None => -5, // EIO
+        };
+    }
+
     unsafe {
         if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(file.inode) {
             let file_size = (end - start) as u64;
@@ -373,7 +433,7 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
             let to_read = count.min(remaining);
 
             if to_read > 0 {
-                let data = crate::kernel::ramfs::RAMFS_INSTANCE.data.as_ptr();
+                let data = crate::kernel::vfs::VFS_INSTANCE.data_ptr();
                 core::ptr::copy_nonoverlapping(data.add(start + offset as usize), buf, to_read);
 
                 if let Some(mut f) = get_fd(fd) {
@@ -403,14 +463,43 @@ pub fn do_write(fd: usize, buf: *const u8, count: usize) -> isize {
             let slice = core::slice::from_raw_parts(buf, count);
             if let Ok(s) = core::str::from_utf8(slice) {
                 crate::arch::vga::print(s);
+                // Also output to serial for -nographic mode
+                crate::kernel::io::early_print(s);
             }
         }
         return count as isize;
     }
 
+    // Pipe FD: redirect to pipe write; deliver SIGPIPE if reader is closed
+    if file.is_pipe {
+        // Check if pipe has readers before writing
+        let pipe_has_readers = unsafe {
+            let pipes = crate::kernel::ipc::PIPES.assume_init_ref();
+            if let Some(Some(p)) = pipes.get(file.inode as usize) {
+                p.readers.load(core::sync::atomic::Ordering::Acquire) > 0
+            } else {
+                false
+            }
+        };
+        if !pipe_has_readers {
+            // Deliver SIGPIPE to current process
+            let current_pid =
+                crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+            if let Some(p) = crate::kernel::process::get_process_mut(current_pid) {
+                p.pending_signals |= crate::kernel::process::sig_bit(crate::kernel::ipc::SIGPIPE);
+            }
+            return EPIPE;
+        }
+        let slice = unsafe { core::slice::from_raw_parts(buf, count) };
+        return match crate::kernel::ipc::write_pipe(file.inode as usize, slice) {
+            Some(n) => n as isize,
+            None => -5,
+        };
+    }
+
     unsafe {
         let slice = core::slice::from_raw_parts(buf, count);
-        if crate::kernel::ramfs::write_file(file.inode, slice) {
+        if crate::kernel::vfs::VFS_INSTANCE.write(file.inode, slice) {
             return count as isize;
         }
     }
@@ -427,7 +516,7 @@ pub fn do_lseek(fd: usize, offset: i64, whence: u32) -> isize {
     };
 
     unsafe {
-        if let Some((start, end)) = crate::kernel::ramfs::read_file(file.inode) {
+        if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(file.inode) {
             let file_size = (end - start) as i64;
             let new_offset = match whence {
                 SEEK_SET => offset,
@@ -451,6 +540,21 @@ pub fn do_lseek(fd: usize, offset: i64, whence: u32) -> isize {
 pub fn do_close(fd: usize) -> isize {
     if fd >= MAX_OPEN_FILES {
         return -9;
+    }
+    if let Some(file) = get_fd(fd) {
+        if file.is_pipe {
+            let pipe_id = file.inode as usize;
+            unsafe {
+                let pipes = crate::kernel::ipc::PIPES.assume_init_ref();
+                if let Some(Some(p)) = pipes.get(pipe_id) {
+                    if file.flags & 1 == 1 { // O_WRONLY
+                        p.writers.fetch_sub(1, core::sync::atomic::Ordering::Release);
+                    } else {
+                        p.readers.fetch_sub(1, core::sync::atomic::Ordering::Release);
+                    }
+                }
+            }
+        }
     }
     close_fd(fd);
     0
@@ -488,7 +592,7 @@ pub fn do_mkdir(path: *const u8, _mode: u32) -> isize {
             Ok(s) => s,
             Err(_) => return -14,
         };
-        if crate::kernel::ramfs::create_dir(path_str).is_some() {
+        if crate::kernel::vfs::VFS_INSTANCE.mkdir(path_str).is_some() {
             return 0;
         }
     }
@@ -512,10 +616,13 @@ pub fn do_stat(path: *const u8, stat_buf: *mut Stat) -> isize {
             Ok(s) => s,
             Err(_) => return -14,
         };
-        if let Some(inode) = crate::kernel::ramfs::find_file(path_str) {
+        if let Some(inode) = crate::kernel::vfs::VFS_INSTANCE.stat(path_str) {
             (*stat_buf).st_ino = inode.inode_num as u64;
             (*stat_buf).st_size = inode.size as i64;
-            (*stat_buf).st_mode = 0o100644;
+            (*stat_buf).st_mode = match inode.file_type {
+                crate::kernel::vfs::FileType::Directory => 0o040755,
+                _ => 0o100644,
+            };
             return 0;
         }
     }
@@ -531,7 +638,7 @@ pub fn do_fstat(fd: usize, stat_buf: *mut Stat) -> isize {
         None => return -9,
     };
     unsafe {
-        if let Some((start, end)) = crate::kernel::ramfs::read_file(file.inode) {
+        if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(file.inode) {
             (*stat_buf).st_ino = file.inode as u64;
             (*stat_buf).st_size = (end - start) as i64;
             (*stat_buf).st_mode = 0o100644;
@@ -568,7 +675,7 @@ pub fn do_brk(addr: usize) -> isize {
     }
 }
 pub fn do_getpid() -> usize {
-    1
+    crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst) as usize
 }
 
 /// Returns the effective user identity.
@@ -599,7 +706,12 @@ pub fn do_getegid() -> usize {
     0
 }
 pub fn do_getppid() -> usize {
-    0
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if let Some(p) = crate::kernel::process::get_process(pid) {
+        p.ppid as usize
+    } else {
+        0
+    }
 }
 pub fn do_sysinfo(info: *mut Sysinfo) -> isize {
     if info.is_null() {
@@ -673,13 +785,60 @@ pub fn do_dup2(old_fd: usize, new_fd: usize) -> isize {
     -9
 }
 
-pub fn do_clone(_flags: usize, _stack: usize, _parent_tid: usize, _new_tls: usize) -> isize {
-    // Simplified fork - returns 0 to child, child PID to parent
-    // In a real implementation, we'd copy the page tables and process state
+/// Create a pipe.
+/// Returns 0 on success with `arg1` and `arg2` pointing to the read and write FDs.
+pub fn do_pipe(fds: *mut i32) -> isize {
+    if fds.is_null() {
+        return EINVAL; // EFAULT
+    }
+    if let Some(pipe_id) = crate::kernel::ipc::create_pipe() {
+        unsafe {
+            // Increment reader/writer counts
+            let pipes = crate::kernel::ipc::PIPES.assume_init_ref();
+            if let Some(Some(p)) = pipes.get(pipe_id) {
+                p.readers.fetch_add(1, core::sync::atomic::Ordering::Release);
+                p.writers.fetch_add(1, core::sync::atomic::Ordering::Release);
+            }
+        }
 
-    // Create new process entry — create_process handles PID allocation (no double increment)
+        // Allocate two FDs (read end, write end)
+        let read_fd = alloc_fd();
+        let write_fd = alloc_fd();
+        if let (Some(rfd), Some(wfd)) = (read_fd, write_fd) {
+            // Store pipe_id in inode field for identification
+            set_fd(rfd, FileDescriptor { flags: O_RDONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
+            set_fd(wfd, FileDescriptor { flags: O_WRONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
+            unsafe {
+                fds.write(rfd as i32);
+                fds.add(1).write(wfd as i32);
+            }
+            return 0;
+        }
+        // If either FD alloc failed, close the other
+        if let Some(fd) = read_fd {
+            close_fd(fd);
+        }
+        if let Some(fd) = write_fd {
+            close_fd(fd);
+        }
+    }
+    -1 // EMFILE
+}
+
+pub fn do_clone(_flags: usize, _stack: usize, _parent_tid: usize, _new_tls: usize) -> isize {
+    let parent_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
     match crate::kernel::process::create_process("child") {
-        Some(pid) => pid as isize,
+        Some(child_pid) => {
+            // Set parent PID on the child
+            if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+                child.ppid = parent_pid;
+                // Copy parent's CWD
+                if let Some(parent) = crate::kernel::process::get_process(parent_pid) {
+                    child.cwd = parent.cwd;
+                }
+            }
+            child_pid as isize
+        }
         None => -1,
     }
 }
@@ -704,9 +863,9 @@ pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u
             Err(_) => return -14,
         };
 
-        if let Some(inode) = crate::kernel::ramfs::find_file(path_str) {
-            if let Some((start, end)) = crate::kernel::ramfs::read_file(inode.inode_num) {
-                let data_ptr = crate::kernel::ramfs::RAMFS_INSTANCE.data.as_ptr();
+        if let Some(inode) = crate::kernel::vfs::VFS_INSTANCE.stat(path_str) {
+            if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(inode.inode_num) {
+                let data_ptr = crate::kernel::vfs::VFS_INSTANCE.data_ptr();
                 let file_size = (end - start) as usize;
 
                 if file_size >= 64 {
@@ -917,6 +1076,22 @@ pub fn do_exit(code: i32) -> ! {
         crate::kernel::io::early_print("Exit: ");
         crate::kernel::io::early_print(u64_to_str(code as u32 as u64));
         crate::kernel::io::early_print("\n");
+        let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+        // Set exit code and zombie state
+        if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
+            p.exit_code = code;
+            p.state = crate::kernel::process::ProcessState::Zombie;
+        }
+        // Wake parent if it's waiting
+        if let Some(parent) = crate::kernel::process::get_process(cur_pid).and_then(|p| {
+            crate::kernel::process::get_process_mut(p.ppid)
+        }) {
+            if parent.state == crate::kernel::process::ProcessState::Sleeping {
+                parent.state = crate::kernel::process::ProcessState::Running;
+            }
+        }
+        crate::kernel::scheduler::SCHEDULER.terminate_current();
+        crate::kernel::scheduler::SCHEDULER.yield_now();
     }
     loop {
         unsafe {
@@ -925,8 +1100,56 @@ pub fn do_exit(code: i32) -> ! {
     }
 }
 
+/// waitpid — wait for a child process to exit.
+/// arg1 = pid (-1 = any child), arg2 = status ptr, arg3 = options
+pub fn do_wait4(pid: isize, status_ptr: *mut i32, _options: usize) -> isize {
+    let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+
+    loop {
+        // Search for zombie children
+        unsafe {
+            for i in 0..crate::kernel::process::MAX_PROCESSES {
+                if let Some(ref p) = crate::kernel::process::PROCESSES[i] {
+                    let is_child = p.ppid == cur_pid && (pid == -1 || p.pid as isize == pid);
+                    if is_child && p.state == crate::kernel::process::ProcessState::Zombie {
+                        let child_pid = p.pid;
+                        let exit = p.exit_code;
+                        // Reap: free the process slot
+                        crate::kernel::process::PROCESSES[i] = None;
+                        // Write status to caller's buffer
+                        if !status_ptr.is_null() {
+                            *status_ptr = exit;
+                        }
+                        return child_pid as isize;
+                    }
+                }
+            }
+        }
+
+        // No zombie children found — mark self sleeping and yield
+        unsafe {
+            if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
+                p.state = crate::kernel::process::ProcessState::Sleeping;
+            }
+            crate::kernel::scheduler::SCHEDULER.yield_now();
+        }
+
+        // After waking up, recheck (timeout after ~1 second of ticks)
+        // For simplicity, just try a few times then return -1 (ECHILD)
+        static mut WAIT_COUNT: u32 = 0;
+        unsafe {
+            WAIT_COUNT += 1;
+            if WAIT_COUNT > 1000 {
+                WAIT_COUNT = 0;
+                return -1; // ECHILD
+            }
+        }
+    }
+}
+
 pub const EINVAL: isize = -22;
 pub const EBADF: isize = -9;
+pub const EPIPE: isize = -32;
 
 #[no_mangle]
 pub extern "C" fn syscall_handler(
@@ -961,7 +1184,23 @@ pub extern "C" fn syscall_handler(
         SYS_DUP => do_dup(arg1),
         SYS_DUP2 => do_dup2(arg1, arg2),
         SYS_FORK => do_clone(0, 0, 0, 0),
+        SYS_WAIT4 => do_wait4(arg1 as isize, arg2 as *mut i32, arg3),
         SYS_KILL => do_kill(arg1 as u32, arg2 as i32),
+        SYS_UNLINK => {
+            let path = arg1 as *const u8;
+            // Convert C string to &str
+            let mut len = 0;
+            while len < 255 && unsafe { *path.add(len) } != 0 { len += 1; }
+            let name = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(path, len)) };
+            if crate::kernel::ramfs::delete_file(name) { 0 } else { -1 }
+        }
+        SYS_RMDIR => {
+            let path = arg1 as *const u8;
+            let mut len = 0;
+            while len < 255 && unsafe { *path.add(len) } != 0 { len += 1; }
+            let name = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(path, len)) };
+            if crate::kernel::ramfs::delete_dir(name) { 0 } else { -1 }
+        }
         SYS_SIGACTION => do_sigaction(arg1, arg2 as *const SigAction, arg3 as *mut SigAction),
         SYS_SIGPROCMASK => do_sigprocmask(arg1 as isize, arg2 as *const u32, arg3 as *mut u32),
         SYS_SIGRETURN => do_sigreturn(),
@@ -970,6 +1209,9 @@ pub extern "C" fn syscall_handler(
             arg2 as *const *const u8,
             arg3 as *const *const u8,
         ),
+        SYS_PIPE => {
+            do_pipe(arg1 as *mut i32)
+        },
         SYS_MMAP_TIER => {
             let req = arg1 as *const MmapTierRequest;
             do_mmap_tier(req) as isize
@@ -998,6 +1240,279 @@ pub extern "C" fn syscall_handler(
                 arg3,          // token_len
             ) as isize
         },
+
+        // -- ANKH networking syscalls (300+) ---------------------------------
+        SYS_NET_RECV => {
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            match crate::kernel::net::recv(buf) {
+                Some(n) => n as isize,
+                None => 0,
+            }
+        }
+        SYS_NET_SEND => {
+            let buf = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
+            crate::kernel::net::send(buf);
+            arg2 as isize
+        }
+        SYS_NET_GET_IP => {
+            let ip = crate::kernel::net::get_ip();
+            let dst = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, 4) };
+            dst.copy_from_slice(&ip.0);
+            4
+        }
+        SYS_NET_GET_MAC => {
+            let mac = crate::kernel::net::get_mac();
+            let dst = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, 6) };
+            dst.copy_from_slice(&mac.0);
+            6
+        }
+        SYS_NET_PING => {
+            let ip = crate::kernel::net::IpAddress::new(
+                (arg1 >> 24) as u8, (arg1 >> 16) as u8,
+                (arg1 >> 8) as u8, arg1 as u8,
+            );
+            let seq = arg2 as u16;
+            if crate::kernel::net::ping_send(ip, 0x414B, seq) { 1 } else { 0 }
+        }
+        SYS_NET_TCP_SRV => {
+            crate::kernel::net::tcp_echo_server_start();
+            crate::kernel::net::tcp_echo_server_tick();
+            0
+        }
+        SYS_NET_UDP_SRV => {
+            crate::kernel::net::udp_echo_server_start();
+            0
+        }
+        SYS_NET_TCP_RECV => {
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            crate::kernel::net::tcp_recv(0, buf) as isize
+        }
+        SYS_NET_UDP_RECV => {
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            let (n, _ip, _port) = crate::kernel::net::udp_recv(0, buf);
+            n as isize
+        }
+        SYS_NET_TCP_SEND => {
+            let data = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
+            crate::kernel::net::tcp_client_test(7, data);
+            0
+        }
+        SYS_NET_UDP_SEND => {
+            let data = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
+            crate::kernel::net::udp_client_test(9, data);
+            0
+        }
+        SYS_NET_POLL => {
+            crate::kernel::net::netpoll_process();
+            0
+        }
+        SYS_NET_IFDOWN => {
+            // No-op for now (NIC shutdown not implemented)
+            0
+        }
+        SYS_NET_IFINIT => {
+            if crate::kernel::virtio_net::is_initialized() { 1 } else { 0 }
+        }
+        SYS_NET_TICK => {
+            crate::kernel::net::tcp_echo_server_tick();
+            crate::kernel::net::udp_echo_server_tick();
+            0
+        }
+
+        // -- ANKH process syscalls (320+) ------------------------------------
+        SYS_PS => {
+            // arg1 = output buffer ptr, arg2 = buffer size
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            let mut pos = 0;
+            let header = b"PID  STATE     VIRT      PHYS     NAME\n";
+            for &b in header {
+                if pos < buf.len() { buf[pos] = b; pos += 1; }
+            }
+            for i in 0..crate::kernel::process::MAX_PROCESSES {
+                if let Some(p) = crate::kernel::process::get_process_by_index(i) {
+                    let state_str = match p.state {
+                        crate::kernel::process::ProcessState::Created => b"CREATED ",
+                        crate::kernel::process::ProcessState::Running => b"RUNNING ",
+                        crate::kernel::process::ProcessState::Sleeping => b"SLEEP   ",
+                        crate::kernel::process::ProcessState::Stopped => b"STOP    ",
+                        crate::kernel::process::ProcessState::Zombie => b"ZOMBIE  ",
+                    };
+                    let pid_str = u64_to_str(p.pid as u64);
+                    // Format: PID STATE VIRT PHYS NAME
+                    for &b in pid_str.as_bytes() {
+                        if pos < buf.len() { buf[pos] = b; pos += 1; }
+                    }
+                    while pos % 6 != 0 && pos < buf.len() { buf[pos] = b' '; pos += 1; }
+                    for &b in state_str {
+                        if pos < buf.len() { buf[pos] = b; pos += 1; }
+                    }
+                    // Name (raw bytes, not String)
+                    for &b in p.name.iter() {
+                        if b == 0 { break; }
+                        if pos < buf.len() { buf[pos] = b; pos += 1; }
+                    }
+                    if pos < buf.len() { buf[pos] = b'\n'; pos += 1; }
+                }
+            }
+            pos as isize
+        }
+
+        // -- ANKH time syscalls (330+) ---------------------------------------
+        SYS_GET_UPTIME_MS => crate::kernel::time::get_uptime_ms() as isize,
+        SYS_SLEEP_MS => {
+            crate::kernel::time::sleep(arg1 as u64);
+            0
+        }
+        SYS_SCHED_YIELD => {
+            unsafe { crate::kernel::scheduler::SCHEDULER.yield_now(); }
+            0
+        }
+        SYS_CHECK_PREEMPT => {
+            if crate::kernel::time::check_and_clear_preempt() { 1 } else { 0 }
+        }
+
+        // -- ANKH AI syscalls (340+) -----------------------------------------
+        SYS_NEURAL_STATS => {
+            let stats = crate::kernel::neural_mem::neural_sched_stats();
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            // Pack stats as raw bytes: events_recorded(4) + inferences(8) + migrations(8) + last_tier(4) + last_confidence(1) + hidden_nonzero(4)
+            let mut pos = 0;
+            let write_u32 = |buf: &mut [u8], pos: &mut usize, val: u32| {
+                let bytes = val.to_le_bytes();
+                for &b in &bytes { if *pos < buf.len() { buf[*pos] = b; *pos += 1; } }
+            };
+            let write_u64 = |buf: &mut [u8], pos: &mut usize, val: u64| {
+                let bytes = val.to_le_bytes();
+                for &b in &bytes { if *pos < buf.len() { buf[*pos] = b; *pos += 1; } }
+            };
+            write_u32(buf, &mut pos, stats.events_recorded);
+            write_u64(buf, &mut pos, stats.inferences);
+            write_u64(buf, &mut pos, stats.migrations);
+            write_u32(buf, &mut pos, stats.last_tier as u32);
+            if pos < buf.len() { buf[pos] = stats.last_confidence; pos += 1; }
+            write_u32(buf, &mut pos, stats.hidden_nonzero);
+            pos as isize
+        }
+        SYS_VEC_STORE => {
+            let dim = arg2 as u16;
+            let data = unsafe { core::slice::from_raw_parts(arg3 as *const i16, dim as usize) };
+            if crate::kernel::vec_search::vec_store_put(arg1 as u64, dim, data) { 1 } else { 0 }
+        }
+        SYS_VEC_SEARCH => {
+            let k = arg2;
+            let query = unsafe { core::slice::from_raw_parts(arg1 as *const i16, arg3) };
+            let results = unsafe { core::slice::from_raw_parts_mut(arg3 as *mut crate::kernel::vec_search::SearchResult, k) };
+            crate::kernel::vec_search::vec_search(query, k, results) as isize
+        }
+        SYS_VEC_STATS => {
+            let stats = crate::kernel::vec_search::vec_stats();
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            let mut pos = 0;
+            let write_usize = |buf: &mut [u8], pos: &mut usize, val: usize| {
+                let bytes = (val as u64).to_le_bytes();
+                for &b in &bytes { if *pos < buf.len() { buf[*pos] = b; *pos += 1; } }
+            };
+            write_usize(buf, &mut pos, stats.count);
+            write_usize(buf, &mut pos, stats.capacity);
+            write_usize(buf, &mut pos, stats.store_count as usize);
+            write_usize(buf, &mut pos, stats.search_count as usize);
+            write_usize(buf, &mut pos, stats.distance_computations as usize);
+            pos as isize
+        }
+        SYS_VEC_DELETE => {
+            if crate::kernel::vec_search::vec_delete(arg1 as u64) { 1 } else { 0 }
+        }
+        SYS_AI_SEC_EVAL => {
+            let decision = crate::kernel::ai_security::ai_sec_evaluate(
+                arg1 as u32, arg2 as u8, arg3 as u8,
+            );
+            match decision {
+                crate::kernel::ai_security::CapDecision::Allow => 0,
+                crate::kernel::ai_security::CapDecision::Deny => 1,
+                crate::kernel::ai_security::CapDecision::Monitor => 2,
+            }
+        }
+        SYS_AI_SEC_TOTALS => {
+            let (checks, grants, denies, monitored) = crate::kernel::ai_security::ai_sec_totals();
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            let mut pos = 0;
+            let write_u64 = |buf: &mut [u8], pos: &mut usize, val: u64| {
+                let bytes = val.to_le_bytes();
+                for &b in &bytes { if *pos < buf.len() { buf[*pos] = b; *pos += 1; } }
+            };
+            write_u64(buf, &mut pos, checks);
+            write_u64(buf, &mut pos, grants);
+            write_u64(buf, &mut pos, denies);
+            write_u64(buf, &mut pos, monitored);
+            pos as isize
+        }
+
+        // -- ANKH console syscalls (350+) ------------------------------------
+        SYS_VGA_CLEAR => {
+            unsafe { crate::arch::vga::clear(); }
+            0
+        }
+
+        // -- Intent-Based Syscall Interface (360+) ----------------------------
+        SYS_INTENT_PARSE => {
+            // arg1 = input string ptr, arg2 = input len
+            let input = unsafe {
+                let bytes = core::slice::from_raw_parts(arg1 as *const u8, arg2);
+                core::str::from_utf8_unchecked(bytes)
+            };
+            let intent = crate::kernel::intent::parse_intent(input);
+            // Return intent type as the result
+            intent.intent_type as isize
+        }
+        SYS_INTENT_EXEC => {
+            // arg1 = input string ptr, arg2 = input len, arg3 = output buffer for resolved steps
+            let input = unsafe {
+                let bytes = core::slice::from_raw_parts(arg1 as *const u8, arg2);
+                core::str::from_utf8_unchecked(bytes)
+            };
+            let (intent, resolved) = crate::kernel::intent::intent_process(input);
+            // Write resolved steps to output buffer
+            if arg3 != 0 {
+                let out = unsafe { core::slice::from_raw_parts_mut(arg3 as *mut u8, 256) };
+                let mut pos = 0;
+                // Pack: intent_type(1) + step_count(1) + optimized(1) + confidence(1) + steps...
+                if pos < out.len() { out[pos] = intent.intent_type as u8; pos += 1; }
+                if pos < out.len() { out[pos] = resolved.step_count as u8; pos += 1; }
+                if pos < out.len() { out[pos] = resolved.optimized as u8; pos += 1; }
+                if pos < out.len() { out[pos] = intent.confidence; pos += 1; }
+                // Each step: 4 x u16 (syscall_num, arg1-low, arg2, arg3) = 8 bytes
+                for i in 0..resolved.step_count.min(8) {
+                    let step = &resolved.steps[i];
+                    if pos + 8 <= out.len() {
+                        let sn = (step.syscall_num as u16).to_le_bytes();
+                        let a1 = ((step.arg1 & 0xFFFF) as u16).to_le_bytes();
+                        let a2 = ((step.arg2 & 0xFFFF) as u16).to_le_bytes();
+                        let a3 = ((step.arg3 & 0xFFFF) as u16).to_le_bytes();
+                        out[pos] = sn[0]; out[pos+1] = sn[1];
+                        out[pos+2] = a1[0]; out[pos+3] = a1[1];
+                        out[pos+4] = a2[0]; out[pos+5] = a2[1];
+                        out[pos+6] = a3[0]; out[pos+7] = a3[1];
+                        pos += 8;
+                    }
+                }
+            }
+            resolved.step_count as isize
+        }
+        SYS_INTENT_STATS => {
+            let stats = crate::kernel::intent::intent_stats();
+            let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
+            let mut pos = 0;
+            let write_u64b = |buf: &mut [u8], pos: &mut usize, val: u64| {
+                let bytes = val.to_le_bytes();
+                for &b in &bytes { if *pos < buf.len() { buf[*pos] = b; *pos += 1; } }
+            };
+            write_u64b(buf, &mut pos, stats.total_intents);
+            write_u64b(buf, &mut pos, stats.cache_hits);
+            write_u64b(buf, &mut pos, stats.cache_misses);
+            write_u64b(buf, &mut pos, stats.optimized);
+            pos as isize
+        }
+
         _ => {
             unsafe {
                 crate::kernel::io::early_print("Unknown syscall\n");
@@ -1018,18 +1533,21 @@ pub fn init() {
             offset: 0,
             inode: 0,
             is_tty: true,
+            is_pipe: false,
         });
         OPEN_FILES[1] = Some(FileDescriptor {
             flags: O_WRONLY,
             offset: 0,
             inode: 0,
             is_tty: true,
+            is_pipe: false,
         });
         OPEN_FILES[2] = Some(FileDescriptor {
             flags: O_WRONLY,
             offset: 0,
             inode: 0,
             is_tty: true,
+            is_pipe: false,
         });
     }
     early_print("[OK] Syscall handler initialized\n");
