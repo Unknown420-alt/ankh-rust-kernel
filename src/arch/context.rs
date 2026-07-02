@@ -122,16 +122,15 @@ pub unsafe extern "C" fn syscall_entry() {
         "mov ds, ax",
         "mov es, ax",
 
-        // ── Bug fix #2: NO rcx/r11 overwrite of saved registers ──────
-        // RCX (user RIP) and R11 (user RFLAGS) are preserved in their
-        // natural push slots at [RSP+24] and [RSP+72].  They will be
-        // restored by `pop rcx` / `pop r11` during the restore sequence,
-        // making the manual `mov [rsp+xx]` entirely unnecessary.
-        // This also means r13 and r14 are no longer corrupted.
+        // ── Remap args from Linux syscall ABI to C ABI ────────────────
+        // User: RAX=syscall_num, RDI=arg1, RSI=arg2, RDX=arg3
+        // C ABI: RDI=syscall_num, RSI=arg1, RDX=arg2, RCX=arg3
+        "mov rcx, rdx",   // arg3: user RDX → RCX
+        "mov rdx, rsi",   // arg2: user RSI → RDX
+        "mov rsi, rdi",   // arg1: user RDI → RSI
+        "mov rdi, rax",   // syscall_num: user RAX → RDI
 
         // ── Call C syscall dispatch ──────────────────────────────────
-        // Parameters come from registers (as set by user):
-        //   RDI = arg1, RSI = arg2, RDX = arg3  (same as Linux ABI)
         "call {syscall_handler}",
 
         // ── Signal delivery check ────────────────────────────────────

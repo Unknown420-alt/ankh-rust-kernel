@@ -39,7 +39,7 @@ pub unsafe fn cr0() -> u64 {
 #[inline]
 pub unsafe fn cr3() -> u64 {
     let result: u64;
-    core::arch::asm!("mov cr3, rax", out("rax") result);
+    core::arch::asm!("mov rax, cr3", out("rax") result);
     result
 }
 

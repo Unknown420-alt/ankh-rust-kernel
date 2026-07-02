@@ -1,174 +1,68 @@
+use std::process::Command;
+use std::env;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=linker.ld");
-    println!("cargo:rustc-link-arg=-Tlinker.ld");
+    println!("cargo:rerun-if-changed=ankh.ld");
+    println!("cargo:rerun-if-changed=boot32.S");
+    println!("cargo:rerun-if-changed=entry64.S");
+    println!("cargo:rerun-if-changed=src/arch/isr_stubs.S");
+    println!("cargo:rustc-link-arg=-Tankh.ld");
 
-    // Patch the PVH note entry in the built kernel ELF
-    fix_pvh_boot();
-}
+    let out_dir = env::var("OUT_DIR").unwrap();
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
 
-fn fix_pvh_boot() {
-    use std::fs::{File, OpenOptions};
-    use std::io::{Read, Seek, SeekFrom, Write};
-    use std::process::Command;
-
-    // Get the output binary path
-    let out_dir = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".to_string());
-    let kernel_path = format!("{}/x86_64-unknown-none/release/ankh", out_dir);
-
-    // Check if kernel exists
-    if !std::path::Path::new(&kernel_path).exists() {
-        return;
-    }
-
-    // Read the kernel ELF
-    let mut file = match File::open(&kernel_path) {
-        Ok(f) => f,
-        Err(e) => {
-            println!("cargo:warning=Could not open kernel: {}", e);
-            return;
-        }
+    let to_wsl = |p: &str| -> String {
+        let w = p.replace("\\", "/");
+        if w.len() >= 2 && w.as_bytes()[1] == b':' {
+            let drive = (w.as_bytes()[0] as char).to_lowercase().next().unwrap();
+            format!("/mnt/{}{}", drive, &w[2..])
+        } else { w }
     };
 
-    // Read ELF header to get entry point
-    let mut header = [0u8; 64];
-    if file.read(&mut header).is_err() {
-        return;
-    }
+    let out_dir_wsl = to_wsl(&out_dir);
 
-    // Entry point is at offset 0x18 (8 bytes)
-    let entry = u64::from_le_bytes([
-        header[0x18],
-        header[0x19],
-        header[0x1a],
-        header[0x1b],
-        header[0x1c],
-        header[0x1d],
-        header[0x1e],
-        header[0x1f],
-    ]);
+    // Compile boot32.S
+    let boot32_src = to_wsl(&format!("{manifest_dir}/boot32.S"));
+    let boot32_o = format!("{out_dir_wsl}/boot32.o");
+    let status = Command::new("wsl")
+        .args(["--", "gcc", "-c", "-x", "assembler-with-cpp", "-o", &boot32_o, &boot32_src])
+        .status().expect("WSL gcc failed");
+    assert!(status.success(), "boot32.S compile failed");
 
-    println!("cargo:warning=Kernel entry point: {:#x}", entry);
+    // Compile entry64.S
+    let entry64_src = to_wsl(&format!("{manifest_dir}/entry64.S"));
+    let entry64_o = format!("{out_dir_wsl}/entry64.o");
+    let status = Command::new("wsl")
+        .args(["--", "gcc", "-c", "-x", "assembler-with-cpp", "-o", &entry64_o, &entry64_src])
+        .status().expect("WSL gcc failed");
+    assert!(status.success(), "entry64.S compile failed");
 
-    // Read the full file
-    let mut kernel = Vec::new();
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        return;
-    }
-    if file.read_to_end(&mut kernel).is_err() {
-        return;
-    }
+    // Compile ISR stubs
+    let isr_src = to_wsl(&format!("{manifest_dir}/src/arch/isr_stubs.S"));
+    let isr_o = format!("{out_dir_wsl}/isr_stubs.o");
+    let status = Command::new("wsl")
+        .args(["--", "gcc", "-c", "-x", "assembler", "-o", &isr_o, &isr_src])
+        .status().expect("WSL gcc failed");
+    assert!(status.success(), "isr_stubs.S compile failed");
 
-    // Find the PVH note and extract the kernel code
-    // Format: namesz(4) + descsz(4) + type(4) + name + desc
-    // PVH: namesz=5, descsz=16, type=2 (0x20000), name="Linux\x00\x00"
+    // Compile user shell
+    let ushell_src = to_wsl(&format!("{manifest_dir}/src/arch/boot/user_shell.S"));
+    let ushell_o = format!("{out_dir_wsl}/user_shell.o");
+    let ushell_bin = format!("{out_dir_wsl}/user_shell.bin");
+    let status = Command::new("wsl")
+        .args(["--", "gcc", "-c", "-x", "assembler", "-o", &ushell_o, &ushell_src])
+        .status().expect("WSL gcc failed");
+    assert!(status.success(), "user_shell.S compile failed");
+    // Extract binary blob
+    let status = Command::new("wsl")
+        .args(["--", "objcopy", "-O", "binary", "-j", ".text", &ushell_o, &ushell_bin])
+        .status().expect("WSL objcopy failed");
+    assert!(status.success(), "user_shell objcopy failed");
 
-    let mut pvh_note_offset = 0;
-    for i in 0..kernel.len() - 32 {
-        if kernel[i] == 5 && kernel[i + 4] == 16 && kernel[i + 8] == 0 && kernel[i + 9] == 2 {
-            // Found PVH note - check for "Linux" at i + 12
-            if i + 20 < kernel.len() {
-                let name_ptr = i + 12;
-                if name_ptr + 8 <= kernel.len() {
-                    let name = String::from_utf8_lossy(&kernel[name_ptr..name_ptr + 8]);
-                    if name.starts_with("Linux") {
-                        pvh_note_offset = i;
-                        println!("cargo:warning=Found PVH note at offset {:#x}", i);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if pvh_note_offset == 0 {
-        println!("cargo:warning=Could not find PVH note");
-        return;
-    }
-
-    // Fix the entry in the PVH note (at offset + 20)
-    let note_entry_offset = pvh_note_offset + 20;
-    if note_entry_offset + 8 <= kernel.len() {
-        kernel[note_entry_offset] = (entry & 0xff) as u8;
-        kernel[note_entry_offset + 1] = ((entry >> 8) & 0xff) as u8;
-        kernel[note_entry_offset + 2] = ((entry >> 16) & 0xff) as u8;
-        kernel[note_entry_offset + 3] = ((entry >> 24) & 0xff) as u8;
-        kernel[note_entry_offset + 4] = ((entry >> 32) & 0xff) as u8;
-        kernel[note_entry_offset + 5] = ((entry >> 40) & 0xff) as u8;
-        kernel[note_entry_offset + 6] = ((entry >> 48) & 0xff) as u8;
-        kernel[note_entry_offset + 7] = ((entry >> 56) & 0xff) as u8;
-        println!("cargo:warning=Fixed PVH note entry to {:#x}", entry);
-    }
-
-    // Now fix the PT_NOTE program header to point to offset 0x80
-    // Program headers start at offset e_phoff (0x40 typically)
-    let phoff = u64::from_le_bytes([
-        header[0x20],
-        header[0x21],
-        header[0x22],
-        header[0x23],
-        0,
-        0,
-        0,
-        0,
-    ]) as usize;
-    let phentsize = u16::from_le_bytes([header[0x36], header[0x37]]) as usize;
-    let phnum = u16::from_le_bytes([header[0x38], header[0x39]]) as usize;
-
-    println!(
-        "cargo:warning=Program headers at {:#x}, {} entries",
-        phoff, phnum
-    );
-
-    // Find PT_NOTE (type 4) and fix its offset to 0x80
-    for i in 0..phnum {
-        let ph_start = phoff + (i * phentsize);
-        if ph_start + phentsize > kernel.len() {
-            continue;
-        }
-
-        let ph_type = u32::from_le_bytes([
-            kernel[ph_start],
-            kernel[ph_start + 1],
-            kernel[ph_start + 2],
-            kernel[ph_start + 3],
-        ]);
-
-        if ph_type == 4 {
-            // PT_NOTE - fix p_offset to 0x80
-            println!(
-                "cargo:warning=Fixing PT_NOTE p_offset from {:#x} to 0x80",
-                u64::from_le_bytes([
-                    kernel[ph_start + 8],
-                    kernel[ph_start + 9],
-                    kernel[ph_start + 10],
-                    kernel[ph_start + 11],
-                    0,
-                    0,
-                    0,
-                    0
-                ])
-            );
-
-            kernel[ph_start + 8] = 0x80;
-            kernel[ph_start + 9] = 0;
-            kernel[ph_start + 10] = 0;
-            kernel[ph_start + 11] = 0;
-            // p_filesz and p_memsz should remain the same (at offsets + 0x20 and + 0x28)
-            println!("cargo:warning=PT_NOTE fixed successfully");
-        }
-    }
-
-    // Write back the fixed kernel
-    let mut out_file = match OpenOptions::new().write(true).open(&kernel_path) {
-        Ok(f) => f,
-        Err(e) => {
-            println!("cargo:warning=Could not write kernel: {}", e);
-            return;
-        }
-    };
-
-    if out_file.write_all(&kernel).is_ok() {
-        println!("cargo:warning=PVH boot fix complete");
-    }
+    // Link all objects
+    println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("boot32.o").to_str().unwrap());
+    println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("entry64.o").to_str().unwrap());
+    println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("isr_stubs.o").to_str().unwrap());
+    // user_shell.o not needed — included via include_bytes! in ring3.rs
 }

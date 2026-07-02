@@ -404,12 +404,22 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
 
 pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
     if fd >= MAX_OPEN_FILES {
+        // Fallback: direct serial I/O for bootstrap (no fd table yet)
+        if fd == 0 {
+            return crate::kernel::io::serial_read_buf(buf, count);
+        }
         return -9;
     }
 
     let file = match get_fd(fd) {
         Some(f) => f,
-        None => return -9,
+        None => {
+            // Fallback: direct serial for stdin/stdout
+            if fd == 0 {
+                return crate::kernel::io::serial_read_buf(buf, count);
+            }
+            return -9;
+        }
     };
 
     if fd == 0 || file.is_tty {
@@ -450,12 +460,34 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
 
 pub fn do_write(fd: usize, buf: *const u8, count: usize) -> isize {
     if fd >= MAX_OPEN_FILES {
+        // Fallback: direct serial/VGA for bootstrap
+        if fd == 1 || fd == 2 {
+            unsafe {
+                let slice = core::slice::from_raw_parts(buf, count);
+                if let Ok(s) = core::str::from_utf8(slice) {
+                    crate::kernel::io::early_print(s);
+                }
+            }
+            return count as isize;
+        }
         return -9;
     }
 
     let file = match get_fd(fd) {
         Some(f) => f,
-        None => return -9,
+        None => {
+            // Fallback: direct serial/VGA for bootstrap
+            if fd == 1 || fd == 2 {
+                unsafe {
+                    let slice = core::slice::from_raw_parts(buf, count);
+                    if let Ok(s) = core::str::from_utf8(slice) {
+                        crate::kernel::io::early_print(s);
+                    }
+                }
+                return count as isize;
+            }
+            return -9;
+        }
     };
 
     if fd == 1 || fd == 2 || file.is_tty {

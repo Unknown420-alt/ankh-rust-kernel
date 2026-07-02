@@ -3,4 +3,4 @@ target = "x86_64-unknown-none"
 
 [target.x86_64-unknown-none]
 linker = "rust-lld"
-rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-static", "-C", "link-arg=-n"]
+rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-static", "-C", "link-arg=-n", "-A", "invalid_reference_casting"]

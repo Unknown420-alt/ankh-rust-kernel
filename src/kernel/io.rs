@@ -233,6 +233,49 @@ pub fn serial_read_byte() -> u8 {
     }
 }
 
+/// Read up to `count` bytes from the serial ring buffer into `buf`.
+/// Returns number of bytes read, or -1 if no data available.
+/// Polls UART for new data until at least one byte is read or timeout.
+pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
+    if count == 0 {
+        return 0;
+    }
+
+    // First: drain ring buffer (filled by IRQ4)
+    let mut total = 0usize;
+    unsafe {
+        while RX_HEAD != RX_TAIL && total < count {
+            let b = RX_BUF[RX_TAIL];
+            RX_TAIL = (RX_TAIL + 1) % 256;
+            *buf.add(total) = b;
+            total += 1;
+        }
+    }
+
+    // If ring buffer empty, poll UART directly (timeout ~100ms at 100Hz)
+    let start = crate::kernel::time::get_ticks();
+    while total < count && crate::kernel::time::get_ticks().saturating_sub(start) < 10 {
+        unsafe {
+            if serial_has_byte() {
+                let b = serial_read_byte();
+                *buf.add(total) = b;
+                total += 1;
+                // Echo character back for interactive use
+                early_print(core::str::from_utf8(&[b]).unwrap_or(""));
+            } else {
+                // Yield to let timer and other IRQs fire
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    if total > 0 {
+        total as isize
+    } else {
+        -1
+    }
+}
+
 /// Early print before serial is initialized
 pub fn early_print(s: &str) {
     unsafe {

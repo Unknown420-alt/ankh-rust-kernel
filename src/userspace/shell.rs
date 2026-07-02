@@ -484,6 +484,10 @@ pub mod shell {
                 "echo" => self.cmd_echo(),
                 "exit" | "quit" => self.running = false,
                 "reboot" => self.cmd_reboot(),
+                "ring3" => {
+                    crate::kernel::io::early_print("R3: calling ring3_shell_entry\n");
+                    crate::userspace::ring3::ring3_shell_entry();
+                },
                 "version" | "ver" => self.cmd_version(),
                 "cpu" => self.cmd_cpu(),
                 "mem" => self.cmd_mem(),
@@ -611,6 +615,7 @@ pub mod shell {
             self.println("  reboot   - Reboot system");
             self.println("  halt     - Halt system");
             self.println("  ps       - List processes");
+            self.println("  ring3    - Launch user shell in ring 3");
             self.println("  kill <pid> - Kill a process");
             self.println("  cmd1 | cmd2 - Pipe output of cmd1 to cmd2");
         }
