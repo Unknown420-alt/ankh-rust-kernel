@@ -1,25 +1,20 @@
 //! Ring-3 (user mode) launcher
 //!
-//! Spawns a kernel task that enters ring 3, writes "OK!" to VGA, then loops.
+//! Spawns a kernel task that enters ring 3 and runs an interactive shell.
 //! The timer IRQ preempts the ring 3 task so the kernel shell stays responsive.
+//! User shell source: src/arch/boot/user_shell.S
 
 use crate::kernel::io::early_print;
 
-/// Hand-assembled user shell: VGA writes "OK!" + hlt loop
-const SHELL_BLOB: [u8; 27] = [
-    0x48, 0xC7, 0xC0, 0x00, 0x80, 0x0B, 0x00,
-    0x66, 0xC7, 0x00, 0x4F, 0x0F,
-    0x66, 0xC7, 0x40, 0x02, 0x4B, 0x0F,
-    0x66, 0xC7, 0x40, 0x04, 0x21, 0x0F,
-    0xF4, 0xEB, 0xFD,
-];
+/// Assembled user shell binary from user_shell.S (built by build.rs)
+static SHELL_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/user_shell.bin"));
 
 /// Ring 3 task entry point — called by scheduler
 pub fn ring3_task_entry() {
     unsafe {
         let cr3 = crate::arch::cpu::cr3() as usize;
 
-        // Set USER bit on PD entries 0-3 (0-8MB)
+        // Set USER bit on PD entries 0-3 (0-8MB) so ring 3 can access kernel memory
         let pml4 = cr3 as *mut u64;
         let pdpt_e = core::ptr::read(pml4.add(0));
         let pdpt = (pdpt_e & 0x000FFFFFFFFFF000) as *mut u64;
@@ -32,9 +27,11 @@ pub fn ring3_task_entry() {
             }
         }
 
-        // Copy blob and enter ring 3
-        core::ptr::copy_nonoverlapping(SHELL_BLOB.as_ptr(), 0x390000 as *mut u8, SHELL_BLOB.len());
-        early_print("[RING3] Entering ring 3...\n");
+        let blob_len = SHELL_BLOB.len();
+        // Copy shell code to safe address (0x390000 = gap between kernel .bss and heap)
+        core::ptr::copy_nonoverlapping(SHELL_BLOB.as_ptr(), 0x390000 as *mut u8, blob_len);
+        early_print("[RING3] Shell blob at 0x390000\n");
+
         crate::arch::context::enter_user_mode(0x390000, 0x3C0000, cr3);
     }
 }
