@@ -171,7 +171,43 @@ pub fn init_syscall() {
     use crate::kernel::io::early_print;
 
     unsafe {
+        // Enable SYSCALL/SYSRET via IA32_EFER.SCE (bit 0)
+        let efer_lo: u32;
+        let efer_hi: u32;
+        core::arch::asm!(
+            "mov ecx, 0xC0000080",
+            "rdmsr",
+            out("eax") efer_lo,
+            out("edx") efer_hi,
+        );
+        crate::kernel::io::early_print("[SYSCALL] EFER before: 0x");
+        crate::kernel::io::early_print_hex(((efer_hi as u64) << 32 | efer_lo as u64) as usize);
+        crate::kernel::io::early_print("\n");
+
+        let efer_new = efer_lo | 1; // Set SCE bit
+        core::arch::asm!(
+            "mov ecx, 0xC0000080",
+            "wrmsr",
+            in("eax") efer_new,
+            in("edx") efer_hi,
+        );
+
+        let efer_check_lo: u32;
+        let efer_check_hi: u32;
+        core::arch::asm!(
+            "mov ecx, 0xC0000080",
+            "rdmsr",
+            out("eax") efer_check_lo,
+            out("edx") efer_check_hi,
+        );
+        crate::kernel::io::early_print("[SYSCALL] EFER after: 0x");
+        crate::kernel::io::early_print_hex(((efer_check_hi as u64) << 32 | efer_check_lo as u64) as usize);
+        crate::kernel::io::early_print("\n");
+
         let lstar: u64 = syscall_entry as *const () as u64;
+        crate::kernel::io::early_print("[SYSCALL] LSTAR=0x");
+        crate::kernel::io::early_print_hex(lstar as usize);
+        crate::kernel::io::early_print("\n");
         let lstar_lo = lstar as u32;
         let lstar_hi = (lstar >> 32) as u32;
 
