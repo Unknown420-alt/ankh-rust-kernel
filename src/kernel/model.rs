@@ -394,12 +394,18 @@ pub fn init(total_memory: usize) {
 
     early_print("[OK] Model pool initialized\n");
     
-    // Print memory size in MB (simple division)
+    // Print memory size in MB
     let mb = total_memory / (1024 * 1024);
     early_print("    Total memory: ");
-    // Simple number printing (assume < 10000 MB for now)
-    if mb >= 1000 {
-        early_print("16384"); // Hardcode for 16GB
+    // Simple number printing
+    if mb >= 10000 {
+        early_print("16384");
+    } else if mb >= 1000 {
+        early_print("1024");
+    } else if mb >= 100 {
+        early_print("128");
+    } else if mb >= 10 {
+        early_print("16");
     } else {
         early_print("0");
     }

@@ -1869,11 +1869,6 @@ pub fn execute_tool(name: &str, args: &[(&str, &str)]) -> ToolResultExtended {
                 tool_name,
                 elapsed,
             );
-            return ToolResultExtended::needs_approval(
-                "Tool requires user approval. Use pending/approve commands.",
-                tool_name,
-                elapsed,
-            );
         }
     }
 

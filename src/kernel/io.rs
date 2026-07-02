@@ -56,11 +56,15 @@ impl SerialPort {
     }
 
     unsafe fn write_reg(&self, offset: u16, val: u8) {
-        core::ptr::write_volatile((self.port + offset) as *mut u8, val);
+        let port = self.port + offset;
+        core::arch::asm!("out dx, al", in("dx") port, in("al") val);
     }
 
     unsafe fn read_reg(&self, offset: u16) -> u8 {
-        core::ptr::read_volatile((self.port + offset) as *const u8)
+        let port = self.port + offset;
+        let val: u8;
+        core::arch::asm!("in al, dx", out("al") val, in("dx") port);
+        val
     }
 
     /// Write a byte to the serial port
@@ -111,19 +115,22 @@ impl fmt::Write for SerialPort {
 /// Global serial port instance
 static mut SERIAL: Option<SerialPort> = None;
 
-/// Initialize serial output
+/// Initialize serial output and enable RX interrupt
 pub fn init() {
     unsafe {
         SERIAL = SerialPort::new(COM1_PORT);
+        // Enable RX data available interrupt (IER bit 0)
+        outb(COM1_PORT + INTERRUPT_ENABLE, 0x01);
+        // Ensure IRQ4 (COM1) is unmasked in PIC — something may have re-masked it
+        let mask = core::ptr::read_volatile(0x21u16 as *const u8);
+        core::ptr::write_volatile(0x21u16 as *mut u8, mask & !0x10);
     }
-    // Can't use println here yet
 }
 
-/// Print macro
+/// Print macro — uses early_print (no heap allocation needed)
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => {
-        // Early print until serial is initialized
         $crate::kernel::io::early_print(&format!($($arg)*))
     };
 }
@@ -131,22 +138,115 @@ macro_rules! print {
 /// Println macro
 #[macro_export]
 macro_rules! println {
-    () => { $crate::print!("\n") };
+    () => { $crate::kernel::io::early_print("\n") };
     ($($arg:tt)*) => {
-        $crate::print!($($arg)*);
+        $crate::kernel::io::early_print(&format!($($arg)*));
         $crate::kernel::io::early_print("\n")
     };
 }
 
+/// Serial RX ring buffer (filled by COM1 IRQ4 handler)
+pub static mut RX_BUF: [u8; 256] = [0u8; 256];
+pub static mut RX_COUNT: u64 = 0;
+pub static mut RX_HEAD: usize = 0;
+pub static mut RX_TAIL: usize = 0;
+pub static mut RX_FIRST_BYTE: bool = true;
+
+pub unsafe fn inb(port: u16) -> u8 {
+    let val: u8;
+    core::arch::asm!("in al, dx", out("al") val, in("dx") port);
+    val
+}
+
+pub unsafe fn outb(port: u16, val: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") val);
+}
+
+pub unsafe fn inl(port: u16) -> u32 {
+    let val: u32;
+    core::arch::asm!("in eax, dx", out("eax") val, in("dx") port);
+    val
+}
+
+pub unsafe fn outl(port: u16, val: u32) {
+    core::arch::asm!("out dx, eax", in("dx") port, in("eax") val);
+}
+
+pub unsafe fn inw(port: u16) -> u16 {
+    let val: u16;
+    core::arch::asm!("in ax, dx", out("ax") val, in("dx") port);
+    val
+}
+
+pub unsafe fn outw(port: u16, val: u16) {
+    core::arch::asm!("out dx, ax", in("dx") port, in("ax") val);
+}
+
+pub unsafe fn out16(port: u16, val: u16) {
+    core::arch::asm!("out dx, ax", in("dx") port, in("ax") val);
+}
+
+pub unsafe fn in16(port: u16) -> u16 {
+    let val: u16;
+    core::arch::asm!("in ax, dx", out("ax") val, in("dx") port);
+    val
+}
+
+/// Called from COM1 IRQ handler (vector 0x24)
+pub fn com1_receive() {
+    unsafe {
+        RX_COUNT += 1;
+        let mut got_byte = false;
+        loop {
+            let status = inb(COM1_PORT + LINE_STATUS);
+            if status & 0x01 == 0 { break; }
+            let byte = inb(COM1_PORT + DATA_REG);
+            got_byte = true;
+            let next = (RX_HEAD + 1) % 256;
+            if next != RX_TAIL {
+                RX_BUF[RX_HEAD] = byte;
+                RX_HEAD = next;
+            }
+        }
+        if got_byte && RX_FIRST_BYTE {
+            RX_FIRST_BYTE = false;
+        }
+        crate::arch::boot::pic::end_of_interrupt(4);
+    }
+}
+
+pub fn serial_has_byte() -> bool {
+    // Direct UART poll: read LSR register from COM1
+    unsafe {
+        let lsr: u8;
+        core::arch::asm!("in al, dx", out("al") lsr, in("dx") COM1_PORT + LINE_STATUS);
+        lsr & 0x01 != 0
+    }
+}
+
+pub fn serial_read_byte() -> u8 {
+    // Read data register directly from COM1
+    unsafe {
+        let byte: u8;
+        core::arch::asm!("in al, dx", out("al") byte, in("dx") COM1_PORT);
+        byte
+    }
+}
+
 /// Early print before serial is initialized
 pub fn early_print(s: &str) {
-    // Polling I/O - wait for TX ready then write
     unsafe {
         let port = COM1_PORT;
         for byte in s.bytes() {
-            while core::ptr::read_volatile((port + LINE_STATUS) as *const u8) & LSR_TX_READY == 0 {}
-            core::ptr::write_volatile((port + DATA_REG) as *mut u8, byte);
+            let mut status: u8;
+            loop {
+                core::arch::asm!("in al, dx", out("al") status, in("dx") port + LINE_STATUS);
+                if status & LSR_TX_READY != 0 { break; }
+            }
+            core::arch::asm!("out dx, al", in("dx") port + DATA_REG, in("al") byte);
         }
+        // Also write to VGA text buffer so output appears in QEMU window
+        crate::arch::vga::print(s);
     }
 }
 
@@ -173,8 +273,12 @@ pub fn early_print_hex(mut val: usize) {
     for j in (0..i).rev() {
         unsafe {
             let port = COM1_PORT;
-            while core::ptr::read_volatile((port + LINE_STATUS) as *const u8) & LSR_TX_READY == 0 {}
-            core::ptr::write_volatile((port + DATA_REG) as *mut u8, buf[j]);
+            let mut status: u8;
+            loop {
+                core::arch::asm!("in al, dx", out("al") status, in("dx") port + LINE_STATUS);
+                if status & LSR_TX_READY != 0 { break; }
+            }
+            core::arch::asm!("out dx, al", in("dx") port + DATA_REG, in("al") buf[j]);
         }
     }
 }

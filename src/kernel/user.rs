@@ -110,29 +110,46 @@ impl UserProcess {
 }
 
 /// Set up user page tables and return CR3 value
-/// 
-/// Creates a new per-process PML4 for memory isolation between processes.
-/// Each process gets its own page table root with kernel mappings copied
-/// and user space mappings unique to that process.
+///
+/// Creates a new per-process PML4 with user-accessible mappings for the
+/// ELF load region (0x400000) and user stack (near 0x7FFFE000).
 pub fn setup_user_page_tables(entry: usize, stack_top: usize) -> usize {
     // Get kernel's current CR3 to copy kernel mappings
     let kernel_cr3 = unsafe { crate::arch::cpu::cr3() } as usize;
-    
+
     // Create a new per-process PML4
     let new_cr3 = crate::kernel::paging::create_process_pml4(kernel_cr3);
-    
+
     if new_cr3 == 0 {
-        // Fall back to kernel page tables if allocation fails
         crate::kernel::io::early_print("[EXEC] WARNING: Failed to create per-process PML4, using kernel\n");
         return kernel_cr3;
     }
-    
-    crate::kernel::io::early_print("[EXEC] Using per-process CR3: ");
-    crate::kernel::io::early_print_hex(new_cr3);
-    crate::kernel::io::early_print("\n");
-    
-    // For now, user space is identity-mapped similar to kernel setup
-    // In a full implementation, we'd map the ELF segments here
-    
+
+    // Map user code region (0x400000) and stack region (0x7FF0000-0x80000000)
+    // with USER | PRESENT | WRITABLE flags using 2MB huge pages
+    unsafe {
+        let pml4 = new_cr3 as *mut u64;
+
+        // PML4[0] already points to kernel PDPT (identity map for first 4GB)
+        // Walk: PML4[0] -> PDPT[0] -> PD entries
+        let pdpt_entry = core::ptr::read(pml4.add(0));
+        let pdpt_phys = (pdpt_entry & 0x000FFFFFFFFFF000) as *mut u64;
+
+        // PDPT[0] -> PD[0] (covers 0-1GB)
+        let pd_entry = core::ptr::read(pdpt_phys.add(0));
+        let pd_phys = (pd_entry & 0x000FFFFFFFFFF000) as *mut u64;
+
+        // Make existing PD entries user-accessible by setting USER bit (bit 2)
+        for i in 0..512 {
+            let entry = core::ptr::read(pd_phys.add(i));
+            if entry & 1 != 0 { // is_present
+                let new_entry = entry | 0x4; // Set USER bit
+                core::ptr::write(pd_phys.add(i), new_entry);
+            }
+        }
+
+        crate::kernel::io::early_print("[EXEC] User page tables ready with USER bit\n");
+    }
+
     new_cr3
 }

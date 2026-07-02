@@ -124,7 +124,7 @@ impl ApprovalQueue {
         pending
     }
 
-    pub fn pending_requests(&self) -> [&ApprovalRequest; MAX_APPROVAL_QUEUE] {
+    pub fn pending_requests(&self) -> [Option<&ApprovalRequest>; MAX_APPROVAL_QUEUE] {
         let mut result: [Option<&ApprovalRequest>; MAX_APPROVAL_QUEUE] = [None; MAX_APPROVAL_QUEUE];
         let mut idx = 0;
 
@@ -137,9 +137,7 @@ impl ApprovalQueue {
             }
         }
 
-        unsafe {
-            core::mem::transmute(result)
-        }
+        result
     }
 
     pub fn clear_expired(&mut self) {
@@ -212,7 +210,7 @@ pub fn pending_count() -> usize {
     unsafe { APPROVAL_QUEUE.get_pending() }
 }
 
-pub fn list_pending() -> [&'static ApprovalRequest; MAX_APPROVAL_QUEUE] {
+pub fn list_pending() -> [Option<&'static ApprovalRequest>; MAX_APPROVAL_QUEUE] {
     unsafe { APPROVAL_QUEUE.pending_requests() }
 }
 
@@ -345,7 +343,7 @@ pub fn request_approval(ctx: ApprovalContext) -> u64 {
 /// specific agent.
 ///
 /// Follows the same transmute pattern used by `pending_requests()`.
-pub fn get_pending_approvals(agent_id: u64) -> [&'static ApprovalRequest; MAX_AGENT_APPROVALS] {
+pub fn get_pending_approvals(agent_id: u64) -> [Option<&'static ApprovalRequest>; MAX_AGENT_APPROVALS] {
     unsafe {
         let mut result: [Option<&'static ApprovalRequest>; MAX_AGENT_APPROVALS] =
             [None; MAX_AGENT_APPROVALS];
@@ -374,7 +372,7 @@ pub fn get_pending_approvals(agent_id: u64) -> [&'static ApprovalRequest; MAX_AG
             }
         }
 
-        core::mem::transmute(result)
+        result
     }
 }
 

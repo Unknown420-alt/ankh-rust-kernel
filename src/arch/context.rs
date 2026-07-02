@@ -81,7 +81,8 @@ extern "C" {
 ///   4. Clean push/pop save/restore without manual slot manipulation.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
 pub unsafe extern "C" fn syscall_entry() {
-    let kernel_sp = core::ptr::addr_of!(__stack_end) as u64;
+    // Read the current task's kernel stack (set by scheduler on context switch)
+    let kernel_sp = crate::kernel::scheduler::CURRENT_KSTACK as u64;
 
     core::arch::asm!(
         // ── Syscall entry register state ──────────────────────────────
@@ -93,9 +94,9 @@ pub unsafe extern "C" fn syscall_entry() {
         // CS  = kernel code segment (from STAR MSR)
         // RIP = this function
 
-        // ── Bug fix #3: switch to kernel stack BEFORE any pushes ──────
-        "mov rsp, r10",                // r10 = user RSP  (r10 is scratch in syscall ABI)
-        "mov {ksp}, rsp",              // rsp  = kernel stack
+        // ── Switch to kernel stack BEFORE any pushes ──────
+        "mov r10, rsp",                // save user RSP in r10 (arg4 is scratch)
+        "mov rsp, {ksp}",              // load kernel stack pointer
 
         // ── Push register save area (15 pushes, 120 bytes) ────────────
         // First push = user RSP (popped LAST during restore, via `pop rsp`)
@@ -184,14 +185,16 @@ pub fn init_syscall() {
             in("eax") lstar_lo
         );
 
-        // STAR MSR: kernel cs = 0x08, user cs = 0x1B
+        // STAR MSR: kernel cs = 0x08, user cs = 0x1B, user ss = 0x23
+        // EDX[15:0]=SYSCALL CS(0x08), EDX[31:16]=SYSRET SS(0x23)
+        // EAX[15:0]=SYSRET CS compat(0x08), EAX[31:16]=SYSRET CS(0x1B)
         core::arch::asm!(
             "mov ecx, 0xC0000081",
             "mov edx, edx",
             "mov eax, eax",
             "wrmsr",
-            in("edx") 0x08u32,
-            in("eax") 0x1B_0000u32
+            in("edx") 0x0023_0008u32,
+            in("eax") 0x001B_0008u32
         );
 
         // FMASK: clear IF on syscall
@@ -207,15 +210,19 @@ pub fn init_syscall() {
     early_print("[OK] syscall instruction initialized\n");
 }
 
-/// Context switch function - switches tasks and page tables
+/// Context switch function - switches tasks and page tables.
+/// For kernel tasks: uses `ret` to return to caller in ring 0.
+/// For user tasks: uses `sysretq` to drop from ring 0 to ring 3.
 #[no_mangle]
 pub unsafe extern "C" fn context_switch(
     old_context: *mut TaskContext,
     new_context: *const TaskContext,
     new_cr3: usize,
 ) {
+    let is_user = !crate::kernel::scheduler::CURRENT_IS_KERNEL;
+
     core::arch::asm!(
-        // Save all callee-saved registers to current stack
+        // Save callee-saved registers to current stack
         "push rbp",
         "push rax",
         "push rbx",
@@ -232,23 +239,20 @@ pub unsafe extern "C" fn context_switch(
         "push r14",
         "push r15",
 
-        // Save current stack pointer to old_context.rsp
-        // TaskContext.rsp is at offset 128 (0x80)
+        // Save current RSP into old_context.rsp
         "mov rax, rdi",
-        "add rax, 0x80",
+        "add rax, {rsp_off}",
         "mov [rax], rsp",
 
-        // Switch page tables to new task's address space
-        // rdx still holds new_cr3 (3rd parameter, preserved through pushes)
+        // Switch page tables
         "mov cr3, rdx",
 
-        // Load new stack pointer from new_context.rsp
-        // TaskContext.rsp is at offset 128 (0x80)
+        // Load new RSP
         "mov rax, rsi",
-        "add rax, 0x80",
+        "add rax, {rsp_off}",
         "mov rsp, [rax]",
 
-        // Restore callee-saved registers from new stack
+        // Restore callee-saved registers
         "pop r15",
         "pop r14",
         "pop r13",
@@ -264,15 +268,34 @@ pub unsafe extern "C" fn context_switch(
         "pop rbx",
         "pop rax",
         "pop rbp",
-        "ret"
+
+        // Branch: user task needs sysretq, kernel task uses ret
+        "cmp byte ptr [{is_user_flag}], 0",
+        "je 2f",
+
+        // User task: prepare sysretq
+        "mov ax, 0x23",
+        "mov ds, ax",
+        "mov es, ax",
+        "mov fs, ax",
+        "mov gs, ax",
+        "sysretq",
+
+        "2:",
+        "ret",
+
+        rsp_off = const { core::mem::offset_of!(TaskContext, rsp) },
+        is_user_flag = in(reg) &is_user as *const bool,
+        options(noreturn)
     );
 }
 
 /// Load user segment registers (0x20 = user data segment)
 pub fn set_user_segments() {
     unsafe {
+        // 0x23 = user data segment (index 4) with RPL=3
         core::arch::asm!(
-            "mov ax, 0x20",
+            "mov ax, 0x23",
             "mov ds, ax",
             "mov es, ax",
             "mov fs, ax",
@@ -305,13 +328,12 @@ pub unsafe fn enter_user_mode(entry: usize, stack_top: usize, cr3: usize) -> ! {
         "push 0x1B",        // User code segment
         "push {entry}",      // User entry point
 
-        // Load user data segments
+        // Load user data segments (NOT SS — iretq handles that)
         "mov ax, 0x23",
         "mov ds, ax",
         "mov es, ax",
         "mov fs, ax",
         "mov gs, ax",
-        "mov ss, ax",
 
         // Return to user mode
         "iretq",

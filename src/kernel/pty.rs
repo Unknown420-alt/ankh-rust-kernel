@@ -162,6 +162,7 @@ pub fn do_pty_open() -> isize {
                 offset: 0,
                 inode: master_inode,
                 is_tty: true,
+                is_pipe: false,
             },
         );
 
@@ -173,6 +174,7 @@ pub fn do_pty_open() -> isize {
                 offset: 0,
                 inode: slave_inode,
                 is_tty: true,
+                is_pipe: false,
             },
         );
 

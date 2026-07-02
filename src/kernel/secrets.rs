@@ -176,15 +176,16 @@ pub static mut API_KEY_STORE: ApiKeyStoreManager = ApiKeyStoreManager::new();
 // ── Internal Helpers ──────────────────────────────────────────────────────────
 
 /// Helper to copy a null-terminated string from user space. Returns the string bytes.
-/// Max length is `max_len`. Returns None if string is too long or null pointer.
+/// Max length is `max_len` (capped to buffer size). Returns None if string is too long or null pointer.
 fn copy_cstring_from_user(ptr: *const u8, max_len: usize) -> Option<([u8; MAX_KEY_LEN], usize)> {
     if ptr.is_null() {
         return None;
     }
     let mut buf = [0u8; MAX_KEY_LEN];
+    let limit = max_len.min(MAX_KEY_LEN - 1); // Leave room for safety
     unsafe {
         let mut len = 0usize;
-        while len < max_len {
+        while len < limit {
             let byte = core::ptr::read_volatile(ptr.add(len));
             if byte == 0 {
                 break;
@@ -192,7 +193,7 @@ fn copy_cstring_from_user(ptr: *const u8, max_len: usize) -> Option<([u8; MAX_KE
             buf[len] = byte;
             len += 1;
         }
-        if len >= max_len {
+        if len >= limit {
             return None; // No null terminator found within limit
         }
         Some((buf, len))

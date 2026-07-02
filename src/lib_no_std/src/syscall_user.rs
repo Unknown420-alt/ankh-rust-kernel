@@ -40,14 +40,14 @@ impl Errno {
 
 // ─── Syscall numbers (must match `src/kernel/syscall.rs`) ─────────────────
 
-pub const SYS_READ: usize = 3;
-pub const SYS_WRITE: usize = 4;
-pub const SYS_OPEN: usize = 5;
-pub const SYS_CLOSE: usize = 6;
+pub const SYS_READ: usize = 0;
+pub const SYS_WRITE: usize = 1;
+pub const SYS_OPEN: usize = 2;
+pub const SYS_CLOSE: usize = 3;
 pub const SYS_MMAP: usize = 9;
 pub const SYS_MUNMAP: usize = 11;
-pub const SYS_EXIT: usize = 1;
-pub const SYS_GETPID: usize = 20;
+pub const SYS_EXIT: usize = 60;
+pub const SYS_GETPID: usize = 39;
 pub const SYS_BRK: usize = 45;
 pub const SYS_SIGACTION: usize = 67;
 pub const SYS_SIGRETURN: usize = 78;
@@ -306,6 +306,9 @@ unsafe fn syscall6(
 ///
 /// Returns the number of bytes actually read, or an `Errno`.
 pub fn read(fd: i32, buf: &mut [u8]) -> Result<isize, Errno> {
+    if fd < 0 {
+        return Err(Errno(9)); // EBADF
+    }
     let ret = unsafe { syscall3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
     retval_to_result(ret)
 }
@@ -314,6 +317,9 @@ pub fn read(fd: i32, buf: &mut [u8]) -> Result<isize, Errno> {
 ///
 /// Returns the number of bytes actually written, or an `Errno`.
 pub fn write(fd: i32, buf: &[u8]) -> Result<isize, Errno> {
+    if fd < 0 {
+        return Err(Errno(9)); // EBADF
+    }
     let ret = unsafe { syscall3(SYS_WRITE, fd as usize, buf.as_ptr() as usize, buf.len()) };
     retval_to_result(ret)
 }
@@ -331,6 +337,9 @@ pub fn open(path: &str, flags: u32, mode: u32) -> Result<i32, Errno> {
 
 /// Close a file descriptor previously returned by [`open`].
 pub fn close(fd: i32) -> Result<(), Errno> {
+    if fd < 0 {
+        return Err(Errno(9)); // EBADF
+    }
     let ret = unsafe { syscall1(SYS_CLOSE, fd as usize) };
     retval_to_result(ret).map(|_| ())
 }
@@ -379,6 +388,12 @@ pub fn mmap(
     fd: i32,
     offset: i64,
 ) -> Result<*mut u8, Errno> {
+    if fd < 0 {
+        return Err(Errno(9)); // EBADF
+    }
+    if offset < 0 {
+        return Err(Errno(22)); // EINVAL
+    }
     let ret = unsafe {
         syscall6(
             SYS_MMAP,

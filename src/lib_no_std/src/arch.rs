@@ -37,7 +37,9 @@ unsafe fn vga_write_char(c: char, color: u8) {
         }
     }
     
-    let offset = (CURSOR_POS.1 * VGA_WIDTH + CURSOR_POS.0) * 2;
+    // Re-read cursor position after possible newline/scroll
+    let (x, y) = CURSOR_POS;
+    let offset = (y * VGA_WIDTH + x) * 2;
     VGA_BUFFER.add(offset).write_volatile(c as u8);
     VGA_BUFFER.add(offset + 1).write_volatile(color);
     CURSOR_POS.0 += 1;
@@ -134,8 +136,8 @@ pub mod serial {
             // Set DLAB
             outb(COM1 + 3, 0x80);
             
-            // Set divisor (115200 / 11520 = 10 = 0x0A)
-            outb(COM1 + 0, 0x0A);
+            // Set divisor to 1 (115200 baud)
+            outb(COM1 + 0, 0x01);
             outb(COM1 + 1, 0x00);
             
             // 8 bits, no parity, one stop bit
@@ -172,6 +174,29 @@ pub mod serial {
     }
 }
 
+/// Simple u32-to-string conversion (no alloc dependency)
+fn u32_to_str(n: u32) -> &'static str {
+    static mut BUF: [u8; 12] = [0u8; 12];
+    if n == 0 {
+        return "0";
+    }
+    let mut tmp = [0u8; 10];
+    let mut len = 0;
+    let mut v = n;
+    while v > 0 && len < 10 {
+        tmp[len] = b'0' + (v % 10) as u8;
+        len += 1;
+        v /= 10;
+    }
+    unsafe {
+        for i in 0..len {
+            BUF[i] = tmp[len - 1 - i];
+        }
+        BUF[len] = 0;
+        core::str::from_utf8_unchecked(&BUF[..len])
+    }
+}
+
 /// Panic handler - called on kernel panic
 #[no_mangle]
 pub extern "C" fn panic(message: &str, file: &str, line: u32, column: u32) -> ! {
@@ -191,9 +216,9 @@ pub extern "C" fn panic(message: &str, file: &str, line: u32, column: u32) -> ! 
         vga_print_color("Location: ", vga::color(vga::YELLOW, vga::BLACK));
         vga_print(file);
         vga_print(":");
-        vga_print(&line.to_string());
+        vga_print(u32_to_str(line));
         vga_print(":");
-        vga_print(&column.to_string());
+        vga_print(u32_to_str(column));
         vga_print("\n");
         
         // Print to serial
@@ -203,9 +228,9 @@ pub extern "C" fn panic(message: &str, file: &str, line: u32, column: u32) -> ! 
         serial::writeln("Location: ");
         serial::write(file);
         serial::write(":");
-        serial::write(&line.to_string());
+        serial::write(u32_to_str(line));
         serial::write(":");
-        serial::writeln(&column.to_string());
+        serial::writeln(u32_to_str(column));
         
         // Halt
         loop {

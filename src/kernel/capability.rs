@@ -143,7 +143,7 @@ impl DynamicCapArray {
             self.ptr.add(self.len).write(value);
             self.len += 1;
         }
-        Some(value.unwrap()) // Return the value we just inserted
+        value // Return the value we just inserted
     }
 
     pub fn get(&self, index: usize) -> Option<Capability> {
@@ -323,8 +323,9 @@ pub fn delegate_capability(
 
     // Create delegated capability in target namespace
     // The capability points to the same object but in a different namespace
+    let cap_id = unsafe { KERNEL_CAP_TABLE.namespace.next_cap };
     let delegated_cap = Capability::new(
-        0, // ID will be assigned by target's CapTable
+        cap_id,
         final_rights,
         source_cap.object,
         target_namespace,
@@ -332,11 +333,12 @@ pub fn delegate_capability(
 
     // Try to add to kernel cap table (in practice, would add to target process's table)
     unsafe {
-        if let Some(ref mut kernel_table) = KERNEL_CAP_TABLE.capabilities.push(Some(delegated_cap))
-        {
+        KERNEL_CAP_TABLE.namespace.next_cap += 1;
+        if KERNEL_CAP_TABLE.capabilities.push(Some(delegated_cap)).is_some() {
+            KERNEL_CAP_TABLE.cap_count += 1;
             DelegationResult {
                 success: true,
-                delegated_cap_id: kernel_table.id,
+                delegated_cap_id: cap_id,
                 error: "",
             }
         } else {

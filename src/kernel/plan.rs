@@ -359,7 +359,7 @@ pub fn plan_list(agent_id: u64) -> [Option<&'static PlanItem>; MAX_PLAN_ITEMS] {
         }
     }
 
-    unsafe { core::mem::transmute(result) }
+    result
 }
 
 /// Approve a plan item.

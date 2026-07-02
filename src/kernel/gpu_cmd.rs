@@ -28,8 +28,6 @@
 //! 3. The `GpuCommandQueue` ring-buffer maps to asynchronous HIP streams
 //!    (`hipStreamCreate` + `hipStreamSynchronize`).
 
-#![no_std]
-
 use core::mem::{self, MaybeUninit};
 
 // ---------------------------------------------------------------------------

@@ -75,11 +75,19 @@ impl TssEntry {
 
 pub static mut TSS: TssEntry = TssEntry::new();
 
+/// Update TSS RSP0 to point to the given task's kernel stack.
+/// Must be called before switching to ring 3 so interrupts land on the correct stack.
+pub unsafe fn update_rsp0(kernel_stack_top: u64) {
+    TSS.set_rsp0(kernel_stack_top);
+}
+
 pub fn init() {
     use crate::kernel::io::early_print;
 
+    early_print("[TSS] Loading GDT...\n");
     // First, load the full GDT (includes TSS descriptor entries)
     crate::arch::gdt::init();
+    early_print("[TSS] GDT loaded\n");
 
     unsafe {
         // Set kernel stack pointer for ring 0 (used when transitioning from ring 3)
@@ -93,6 +101,7 @@ pub fn init() {
         // Install TSS descriptor in GDT and load via LTR
         let tss_base = &TSS as *const _ as u64;
         let tss_limit = core::mem::size_of::<TssEntry>() as u32 - 1;
+        early_print("[TSS] Installing TSS...\n");
         crate::arch::gdt::tss_install(tss_base, tss_limit);
     }
 

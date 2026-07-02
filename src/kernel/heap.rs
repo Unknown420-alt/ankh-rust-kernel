@@ -35,6 +35,15 @@ pub fn kmalloc(size: usize) -> *mut u8 {
             let block = cur + core::mem::size_of::<BlockHeader>();
             if !h.used && h.size >= align_size {
                 h.used = true;
+                // Split: if remaining space can hold a header + min allocation, split
+                let remaining = h.size - align_size;
+                if remaining >= core::mem::size_of::<BlockHeader>() + 8 {
+                    let split_addr = block + align_size;
+                    let split_h = &mut *(split_addr as *mut BlockHeader);
+                    split_h.size = remaining - core::mem::size_of::<BlockHeader>();
+                    split_h.used = false;
+                    h.size = align_size;
+                }
                 return block as *mut u8;
             }
             cur = block + h.size;

@@ -170,13 +170,18 @@ fn u8_to_str(n: u8) -> &'static str {
     unsafe {
         let mut len = 0;
         let mut v = n as usize;
+        let mut digits = [0u8; 3];
         while v > 0 {
-            BUF[2 - len] = b'0' + (v % 10) as u8;
+            digits[len] = b'0' + (v % 10) as u8;
             v /= 10;
             len += 1;
         }
-        BUF[3] = 0;
-        core::str::from_utf8_unchecked(&BUF[3 - len..3])
+        // Write digits in reverse order to BUF
+        for i in 0..len {
+            BUF[i] = digits[len - 1 - i];
+        }
+        BUF[len] = 0;
+        core::str::from_utf8_unchecked(&BUF[..len])
     }
 }
 

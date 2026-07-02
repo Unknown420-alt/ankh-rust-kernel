@@ -1,6 +1,11 @@
 //! Boot assembly — MINIMAL 64-bit boot (for PVH direct boot)
+//!
+//! NOTE: entry.S (full boot entry), multiboot.S, and switch.S are NOT included here.
+//! They are included directly from main.rs to avoid duplicate-symbol linkage errors
+//! between the lib and bin crate roots. See main.rs for those includes.
 use core::arch::global_asm;
 
+// Minimal PVH-only entry point that assumes 64-bit mode
 global_asm!(
     r#"
 /* Multiboot2 header — for GRUB */
@@ -49,7 +54,7 @@ msg_err: .asciz "\r\n[ERR] kernel_main returned!\r\n"
 .section .text.boot, "ax", @progbits
 .align 16
 boot_stack:
-    .skip 16384
+    .skip 32768
 boot_stack_top:
 "#,
     options(att_syntax)

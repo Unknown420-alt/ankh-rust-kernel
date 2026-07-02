@@ -43,11 +43,11 @@ context_switch:
 .type switch_to_user, @function
 switch_to_user:
     # Set up user segment registers
-    movq $0x23, %rax    # User data segment
-    movq %rax, %ds
-    movq %rax, %es
-    movq %rax, %fs
-    movq %rax, %gs
+    movw $0x23, %ax    # User data segment
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     
     # Set up stack for iret
     pushq $0x23         # User data segment selector
@@ -57,9 +57,9 @@ switch_to_user:
     pushq %rsi         # User entry point (RIP)
     
     # Load kernel GDT and switch to user mode
-    movq $0x10, %eax   # Kernel data segment
-    movq %eax, %ds
-    movq %eax, %es
+    movw $0x10, %ax    # Kernel data segment
+    movw %ax, %ds
+    movw %ax, %es
     
     iretq
 
@@ -76,9 +76,9 @@ syscall_entry:
     movq %rsp, %gs:0x0  # Save user RSP
     
     # Switch to kernel GDT
-    movq $0x10, %rax
-    movq %rax, %ds
-    movq %rax, %es
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
     
     # Call syscall handler (will be defined in Rust)
     call syscall_handler

@@ -1,5 +1,7 @@
 // ANKH Kernel - Multiboot Header
-// Placed at the beginning of the kernel for GRUB
+// The multiboot1 header is in boot32.S (the single source of truth).
+// The multiboot2 header is in main.rs (MULTIBOOT2_HEADER).
+// This file is retained for structural compatibility only.
 
 #[repr(C)]
 pub struct MultibootHeader {
@@ -8,16 +10,3 @@ pub struct MultibootHeader {
     header_length: u32,
     checksum: u32,
 }
-
-const MAGIC: u32 = 0xE85250D6;
-const ARCH: u32 = 0;
-const HDRLEN: u32 = 12;
-
-#[link_section = ".multiboot"]
-#[no_mangle]
-pub static MULTIBOOT_HEADER: MultibootHeader = MultibootHeader {
-    magic: MAGIC,
-    _architecture: ARCH,
-    header_length: HDRLEN,
-    checksum: (0xFFFFFFFF - (MAGIC + ARCH + HDRLEN)) + 1,
-};

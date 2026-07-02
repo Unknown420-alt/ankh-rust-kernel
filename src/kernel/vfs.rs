@@ -1,8 +1,10 @@
-//! Virtual File System for ANKH Kernel - Simplified Implementation
+//! Virtual File System for ANKH Kernel
+//!
+//! Provides an abstraction layer over filesystem implementations (RAMFS, ATA/disk).
+//! The VFS dispatches all file operations to the appropriate mounted filesystem
+//! via the `FileSystem` trait.
 
-const MAX_FILE_SIZE: usize = 65536;
-const MAX_DIR_ENTRIES: usize = 64;
-const MAX_FILES: usize = 256;
+use core::cell::UnsafeCell;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FileType {
@@ -87,76 +89,251 @@ pub struct Superblock {
     pub root_inode: *mut INode,
 }
 
+/// FileSystem trait — all filesystem implementations must implement this.
+///
+/// Provides open/read/write/close/create/mkdir/stat operations.
+/// The VFS dispatches through mount points using this trait.
 pub trait FileSystem {
+    /// Return the filesystem name (e.g. "ramfs", "devfs")
     fn name(&self) -> &str;
+
+    /// Mount the filesystem on the given device.
     fn mount(&mut self, device: usize) -> bool;
+
+    /// Sync all pending writes to backing store.
     fn sync(&self) -> bool;
+
+    /// Open a file by path and return its inode number.
+    fn open(&self, path: &str) -> Option<u32>;
+
+    /// Read file data from an inode, returns (start, end) offsets into filesystem data.
+    fn read(&self, inode: u32) -> Option<(usize, usize)>;
+
+    /// Write data to a file inode.
+    fn write(&mut self, inode: u32, data: &[u8]) -> bool;
+
+    /// Create a new file.
+    fn create(&mut self, path: &str, data: &[u8]) -> Option<u32>;
+
+    /// Create a directory.
+    fn mkdir(&mut self, path: &str) -> Option<u32>;
+
+    /// Get file/directory info by path.
+    fn stat(&self, path: &str) -> Option<INode>;
+
+    /// Close a file (inode). Default is no-op.
+    fn close(&self, _inode: u32) {}
+
+    /// Create a device node (block or character).
+    fn create_dev(&mut self, name: &str, file_type: FileType, device_id: u32) -> Option<u32>;
 }
 
 #[derive(Clone, Copy)]
 pub struct MountPoint {
     pub path: &'static str,
-    pub fs: &'static dyn FileSystem,
+    pub fs: *mut dyn FileSystem,
     pub device: usize,
 }
 
+/// Compute the path relative to a mount point.
+/// Returns None if the path does not belong to this mount.
+fn rel_path<'a>(mount_path: &str, norm_path: &'a str) -> Option<&'a str> {
+    let mp = mount_path.trim_start_matches('/').trim_end_matches('/');
+    if mp.is_empty() || mount_path == "/" {
+        return Some(norm_path);
+    }
+    if norm_path == mp {
+        return Some("");
+    }
+    if norm_path.starts_with(mp) && norm_path.as_bytes().get(mp.len()) == Some(&b'/') {
+        return Some(norm_path[mp.len()..].trim_start_matches('/'));
+    }
+    None
+}
+
 pub struct VFS {
-    mounts: [Option<MountPoint>; 4],
-    mount_count: usize,
+    /// Mount table — wrapped in UnsafeCell so that &self methods can dispatch
+    /// write operations to the underlying filesystem without violating Rust's
+    /// aliasing rules. This is sound because the kernel is single-threaded.
+    mounts: UnsafeCell<[Option<MountPoint>; 8]>,
+    mount_count: UnsafeCell<usize>,
 }
 
 impl VFS {
     pub const fn new() -> Self {
         VFS {
-            mounts: [None; 4],
-            mount_count: 0,
+            mounts: UnsafeCell::new([None; 8]),
+            mount_count: UnsafeCell::new(0),
         }
     }
-    pub fn mount(
-        &mut self,
-        path: &'static str,
-        fs: &'static dyn FileSystem,
-        device: usize,
-    ) -> bool {
-        if self.mount_count >= 4 {
+
+    /// Register a filesystem mount at the given path prefix.
+    pub fn mount(&self, path: &'static str, fs: *mut dyn FileSystem, device: usize) -> bool {
+        let count = unsafe { &mut *self.mount_count.get() };
+        if *count >= 8 {
             return false;
         }
-        self.mounts[self.mount_count] = Some(MountPoint { path, fs, device });
-        self.mount_count += 1;
+        let mounts = unsafe { &mut *self.mounts.get() };
+        mounts[*count] = Some(MountPoint { path, fs, device });
+        *count += 1;
         true
     }
-    pub fn umount(&mut self, _path: &str) -> bool {
+
+    pub fn umount(&self, _path: &str) -> bool {
         false
     }
 
-    /// Open a file and return its inode number
+    /// Open a file by path and return its inode number.
     pub fn open(&self, path: &str) -> Option<u32> {
-        crate::kernel::ramfs::find_file(path).map(|inode| inode.inode_num)
+        let norm = path.trim_start_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        let mounts = unsafe { &*self.mounts.get() };
+        for mp_opt in mounts {
+            if let Some(ref mp) = mp_opt {
+                let rel = rel_path(mp.path, norm);
+                if let Some(rel) = rel {
+                    unsafe {
+                        if let Some(ref fs) = mp.fs.as_ref() {
+                            if !rel.is_empty() {
+                                if let Some(inum) = fs.open(rel) {
+                                    return Some(inum);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// Read file data from an inode, returns (start, end) offsets
+    /// Read file data from an inode, returns (start, end) offsets.
     pub fn read(&self, inode: u32) -> Option<(usize, usize)> {
-        crate::kernel::ramfs::read_file(inode)
+        let mounts = unsafe { &*self.mounts.get() };
+        for mp_opt in mounts {
+            if let Some(ref mp) = mp_opt {
+                unsafe {
+                    if let Some(ref fs) = mp.fs.as_ref() {
+                        if let Some(result) = fs.read(inode) {
+                            return Some(result);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// Write data to a file inode
+    /// Write data to a file inode.
     pub fn write(&self, inode: u32, data: &[u8]) -> bool {
-        crate::kernel::ramfs::write_file(inode, data)
+        let mounts = unsafe { &mut *self.mounts.get() };
+        for mp_opt in mounts.iter_mut() {
+            if let Some(ref mut mp) = mp_opt {
+                unsafe {
+                    if (*mp.fs).write(inode, data) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
-    /// Create a new file
+    /// Create a new file.
     pub fn create(&self, path: &str, data: &[u8]) -> Option<u32> {
-        crate::kernel::ramfs::create_file(path, data)
+        let norm = path.trim_start_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        let mounts = unsafe { &mut *self.mounts.get() };
+        for mp_opt in mounts.iter_mut() {
+            if let Some(ref mut mp) = mp_opt {
+                if mp.path == "/" || mp.path.is_empty() {
+                    unsafe {
+                        if let Some(inum) = (*mp.fs).create(norm, data) {
+                            return Some(inum);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// Create a directory
+    /// Create a directory.
     pub fn mkdir(&self, path: &str) -> Option<u32> {
-        crate::kernel::ramfs::create_dir(path)
+        let norm = path.trim_start_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        let mounts = unsafe { &mut *self.mounts.get() };
+        for mp_opt in mounts.iter_mut() {
+            if let Some(ref mut mp) = mp_opt {
+                if mp.path == "/" || mp.path.is_empty() {
+                    unsafe {
+                        if let Some(inum) = (*mp.fs).mkdir(norm) {
+                            return Some(inum);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// Get file/directory info
+    /// Get file/directory info.
     pub fn stat(&self, path: &str) -> Option<INode> {
-        crate::kernel::ramfs::find_file(path)
+        let norm = path.trim_start_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        let mounts = unsafe { &*self.mounts.get() };
+        for mp_opt in mounts {
+            if let Some(ref mp) = mp_opt {
+                let rel = rel_path(mp.path, norm);
+                if let Some(rel) = rel {
+                    unsafe {
+                        if let Some(ref fs) = mp.fs.as_ref() {
+                            if !rel.is_empty() {
+                                if let Some(inode) = fs.stat(rel) {
+                                    return Some(inode);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Return a raw pointer to the underlying data buffer.
+    /// Used by syscall for efficient bulk copies.
+    pub fn data_ptr(&self) -> *const u8 {
+        unsafe { crate::kernel::ramfs::RAMFS_INSTANCE.data.as_ptr() }
+    }
+
+    /// Create a device node through the appropriate filesystem.
+    pub fn create_dev(&self, path: &str, file_type: FileType, device_id: u32) -> Option<u32> {
+        let norm = path.trim_start_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        let mounts = unsafe { &mut *self.mounts.get() };
+        for mp_opt in mounts.iter_mut() {
+            if let Some(ref mut mp) = mp_opt {
+                if mp.path == "/" || mp.path.is_empty() {
+                    unsafe {
+                        if let Some(inum) = (*mp.fs).create_dev(norm, file_type, device_id) {
+                            return Some(inum);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -165,17 +342,23 @@ pub static mut VFS_INSTANCE: VFS = VFS::new();
 pub fn init() {
     use crate::kernel::io::early_print;
     unsafe {
-        VFS_INSTANCE = VFS::new();
-        
-        // Initialize disk driver
-        crate::kernel::disk::init();
-        
-        // If disk is present, create a block device entry
-        if crate::kernel::disk::disk_present() {
-            early_print("[VFS] Disk detected, creating block device\n");
-            // Create /dev/sda block device in RAMFS
-            let _ = crate::kernel::ramfs::create_dev("sda", FileType::BlockDev, 0x0800);
-        }
+        // SAFETY: single-threaded kernel, static mut accessed once during init
+        *(&raw mut VFS_INSTANCE) = VFS::new();
+
+        // Mount RAMFS as the root filesystem.
+        // RAMFS_INSTANCE will be fully initialized when ramfs::init() runs later;
+        // the pointer to the static remains valid because the RamFS type (and
+        // thus its FileSystem vtable) is the same across the reassignment.
+        let ramfs_ptr: *mut dyn FileSystem =
+            &raw mut crate::kernel::ramfs::RAMFS_INSTANCE as *mut dyn FileSystem;
+        VFS_INSTANCE.mount("/", ramfs_ptr, 0);
+
+        // Initialize disk driver — skip if no hardware (QEMU without -drive)
+        // disk::init() probes ATA ports which GP on bare hardware without a controller
+        // crate::kernel::disk::init();
+
+        // Note: /dev/sda device node is created in ramfs::init()
+        // after default files are set up (so "dev/" directory exists).
     }
     early_print("[OK] VFS initialized\n");
 }

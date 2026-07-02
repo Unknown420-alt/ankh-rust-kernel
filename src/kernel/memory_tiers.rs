@@ -13,8 +13,6 @@
 //! [ Weights (50%) | KVCache (40%) | Activation (10%) ]
 //! ```
 
-#![no_std]
-
 use core::sync::atomic::AtomicU64;
 
 // ---------------------------------------------------------------------------
@@ -238,7 +236,7 @@ impl WeightsTier {
                         base: alloc_base,
                         size,
                         access_count: 0,
-                        allocated: false,
+                        allocated: true,
                     };
                     self.free_count += 1;
                 }

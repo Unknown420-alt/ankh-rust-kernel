@@ -364,7 +364,8 @@ pub struct ShimSearchResult {
 }
 
 pub fn shim_vec_search(query: &[i16], k: usize, results: &mut [ShimSearchResult]) -> usize {
-    let r = unsafe { syscall_handler(SYS_VEC_SEARCH, query.as_ptr() as usize, k, results.as_mut_ptr() as usize) };
+    let packed = k | ((query.len() & 0xFFFF) << 16);
+    let r = unsafe { syscall_handler(SYS_VEC_SEARCH, query.as_ptr() as usize, packed, results.as_mut_ptr() as usize) };
     if r > 0 { r as usize } else { 0 }
 }
 

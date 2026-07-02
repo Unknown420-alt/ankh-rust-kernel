@@ -25,18 +25,29 @@ use core::arch::asm;
 use core::result::Result;
 
 // ---------------------------------------------------------------------------
-// Syscall numbers (must match `src/kernel/syscall_ai.rs`)
+// Syscall numbers (must match `src/kernel/syscall.rs`)
 // ---------------------------------------------------------------------------
+// The kernel dispatch table defines 5 AI syscalls at 264–268:
+//   264 = SYS_AI_BATCH_START
+//   265 = SYS_AI_BATCH_END
+//   266 = SYS_AI_KVCACHE_RESERVE  (maps to kvcache_create)
+//   267 = SYS_AI_INFERENCE_STEP   (maps to inference_sync)
+//   268 = SYS_GPU_GET_STATS       (maps to gpu_stats)
+// Model load/unload, kvcache_destroy, and inference_async are stubs
+// that the kernel will reject with EINVAL until implemented.
 
-const SYS_AI_MODEL_LOAD:      usize = 264;
-const SYS_AI_MODEL_UNLOAD:    usize = 265;
+const SYS_AI_BATCH_START:     usize = 264;
+const SYS_AI_BATCH_END:       usize = 265;
 const SYS_AI_KVCACHE_CREATE:  usize = 266;
-const SYS_AI_KVCACHE_DESTROY: usize = 267;
-const SYS_AI_INFERENCE_SYNC:  usize = 268;
-const SYS_AI_INFERENCE_ASYNC: usize = 269;
-const SYS_AI_BATCH_START:     usize = 270;
-const SYS_AI_BATCH_END:       usize = 271;
-const SYS_AI_GPU_STATS:       usize = 272;
+const SYS_AI_INFERENCE_SYNC:  usize = 267;
+const SYS_AI_GPU_STATS:       usize = 268;
+
+// Unimplemented stubs — placed above the active range so they won't collide
+// with existing kernel syscalls.
+const SYS_AI_MODEL_LOAD:      usize = 269;
+const SYS_AI_MODEL_UNLOAD:    usize = 270;
+const SYS_AI_KVCACHE_DESTROY: usize = 271;
+const SYS_AI_INFERENCE_ASYNC: usize = 272;
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -425,6 +436,12 @@ pub unsafe fn ai_inference_sync(
     input: *const u32,
     input_len: usize,
 ) -> AiResult<InferenceResult> {
+    if input.is_null() {
+        return Err(AiError::InvalidArg);
+    }
+    if input_len == 0 {
+        return Err(AiError::InvalidArg);
+    }
     let ret = syscall4(
         SYS_AI_INFERENCE_SYNC,
         model.0 as usize,

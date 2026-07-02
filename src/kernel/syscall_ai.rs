@@ -21,8 +21,6 @@
 //! Actual GPU command submission belongs to Wave C (hardware backend).
 //! These syscalls manage the batch lifecycle and kernel-side bookkeeping.
 
-#![no_std]
-
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::kernel::syscall::u64_to_str;
 

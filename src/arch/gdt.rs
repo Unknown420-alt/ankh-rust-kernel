@@ -62,7 +62,7 @@ impl GdtEntry {
 }
 
 #[derive(Clone, Copy)]
-#[repr(C)]
+#[repr(C, packed)]
 pub struct GdtDescriptor {
     limit: u16,
     base: u64,

@@ -4,7 +4,7 @@
 const MAX_TASKS: usize = 256;
 
 /// Maximum kernel stack size (8KB)
-const KERNEL_STACK_SIZE: usize = 0x2000;
+const KERNEL_STACK_SIZE: usize = 0x4000;
 
 /// Maximum user stack size (8KB)
 const USER_STACK_SIZE: usize = 0x2000;
@@ -43,26 +43,41 @@ pub struct TaskContext {
 }
 
 impl TaskContext {
-    pub fn new(rip: usize, rsp: usize) -> Self {
+    /// Create a new task context with the initial register frame that context_switch expects.
+    ///
+    /// context_switch pushes rbp,rax,rbx,rcx,rdx,rdi,rsi,r8-r15 then `ret` pops rip.
+    /// On restore it pops r15..r8,rsi,rdi,rdx,rcx,rbx,rax,rbp then ret.
+    /// So the stack frame (low addr → high) is:
+    ///   [r15, r14, r13, r12, r11, r10, r9, r8, rsi, rdi, rdx, rcx, rbx, rax, rbp, rip]
+    pub fn new(rip: usize, stack_top: usize) -> Self {
+        let frame_size = 16 * core::mem::size_of::<usize>(); // 128 bytes
+        let rsp = stack_top - frame_size;
+        unsafe {
+            let frame = rsp as *mut usize;
+            // Pop order: r15, r14, ..., r8, rsi, rdi, rdx, rcx, rbx, rax, rbp, then ret
+            *frame.add(0)  = 0;        // r15
+            *frame.add(1)  = 0;        // r14
+            *frame.add(2)  = 0;        // r13
+            *frame.add(3)  = 0;        // r12
+            *frame.add(4)  = 0;        // r11
+            *frame.add(5)  = 0;        // r10
+            *frame.add(6)  = 0;        // r9
+            *frame.add(7)  = 0;        // r8
+            *frame.add(8)  = 0;        // rsi
+            *frame.add(9)  = 0;        // rdi
+            *frame.add(10) = 0;        // rdx
+            *frame.add(11) = 0;        // rcx
+            *frame.add(12) = 0;        // rbx
+            *frame.add(13) = 0;        // rax
+            *frame.add(14) = 0;        // rbp
+            *frame.add(15) = rip;      // return address (entry point)
+        }
         TaskContext {
-            rax: 0,
-            rbx: 0,
-            rcx: 0,
-            rdx: 0,
-            rsi: 0,
-            rdi: 0,
-            rbp: 0,
-            r8: 0,
-            r9: 0,
-            r10: 0,
-            r11: 0,
-            r12: 0,
-            r13: 0,
-            r14: 0,
-            r15: 0,
+            rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rbp: 0,
+            r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0,
             rip,
             rsp,
-            rflags: 0x200, // Interrupt flag set
+            rflags: 0x200,
         }
     }
 }
@@ -84,9 +99,17 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new_kernel(id: usize, entry: usize, stack_size: usize) -> Self {
-        let kernel_stack = stack_size;
-        Task {
+    pub fn new_kernel(id: usize, entry: usize, stack_size: usize) -> Option<Self> {
+        // Allocate kernel stack and use the TOP as RSP (stacks grow down)
+        let kernel_stack = unsafe {
+            let ptr = crate::kernel::heap::kmalloc(stack_size);
+            if ptr.is_null() {
+                crate::kernel::io::early_print("[SCHED] FATAL: kernel stack alloc failed\n");
+                return None;
+            }
+            (ptr as usize) + stack_size // top of allocated block
+        };
+        Some(Task {
             id,
             state: TaskState::Ready,
             context: TaskContext::new(entry, kernel_stack),
@@ -96,25 +119,25 @@ impl Task {
             is_kernel: true,
             pid: 0,
             cr3: 0, // Use kernel page tables
-        }
+        })
     }
 
-    pub fn new_user(id: usize, entry: usize, stack_top: usize, cr3_val: usize, pid: u32) -> Self {
+    pub fn new_user(id: usize, entry: usize, stack_top: usize, cr3_val: usize, pid: u32) -> Option<Self> {
         // Allocate a dedicated kernel stack (NOT shared with user stack)
         let kernel_stack = unsafe {
             let ptr = crate::kernel::heap::kmalloc(KERNEL_STACK_SIZE);
             if ptr.is_null() {
-                stack_top // fallback (should not happen with minimal heap usage)
-            } else {
-                (ptr as usize) + KERNEL_STACK_SIZE // top of allocated block (stack grows down)
+                crate::kernel::io::early_print("[SCHED] FATAL: user kernel stack alloc failed\n");
+                return None;
             }
+            (ptr as usize) + KERNEL_STACK_SIZE // top of allocated block (stack grows down)
         };
         let user_stack = stack_top;
         // Transition the corresponding Process state to Running
         if let Some(p) = crate::kernel::process::get_process_mut(pid) {
             p.state = crate::kernel::process::ProcessState::Running;
         }
-        Task {
+        Some(Task {
             id,
             state: TaskState::Ready,
             context: TaskContext::new(entry, user_stack),
@@ -124,16 +147,22 @@ impl Task {
             is_kernel: false,
             pid,
             cr3: cr3_val,
-        }
+        })
     }
 }
 
 /// Simple round-robin scheduler
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
-    current_task: usize,
+    pub current_task: usize,
     task_count: usize,
 }
+
+/// Current task's kernel stack top (updated on every context switch).
+/// Read by syscall_entry to avoid using a shared global stack.
+pub static mut CURRENT_KSTACK: usize = 0;
+/// Whether the current task is a kernel task (for context_switch ring transition).
+pub static mut CURRENT_IS_KERNEL: bool = true;
 
 impl Scheduler {
     pub const fn new() -> Self {
@@ -151,7 +180,7 @@ impl Scheduler {
             return None;
         }
 
-        self.tasks[id] = Some(Task::new_kernel(id, entry, KERNEL_STACK_SIZE));
+        self.tasks[id] = Task::new_kernel(id, entry, KERNEL_STACK_SIZE);
         self.task_count += 1;
 
         Some(id)
@@ -164,7 +193,7 @@ impl Scheduler {
             return None;
         }
 
-        self.tasks[id] = Some(Task::new_user(id, entry, stack_top, cr3_val, pid));
+        self.tasks[id] = Task::new_user(id, entry, stack_top, cr3_val, pid);
         self.task_count += 1;
 
         Some(id)
@@ -188,11 +217,13 @@ impl Scheduler {
 
     /// Get task by ID
     pub fn get_task(&self, id: usize) -> Option<&Task> {
+        if id >= MAX_TASKS { return None; }
         self.tasks[id].as_ref()
     }
 
     /// Get task by ID mutably
     pub fn get_task_mut(&mut self, id: usize) -> Option<&mut Task> {
+        if id >= MAX_TASKS { return None; }
         self.tasks[id].as_mut()
     }
 
@@ -236,6 +267,8 @@ impl Scheduler {
         // Get raw pointer to next task context and CR3
         let new_ctx: *const TaskContext;
         let new_cr3: usize;
+        let new_kernel_stack: usize;
+        let new_is_kernel: bool;
         {
             let next = self.current_mut();
             if next.is_none() {
@@ -245,10 +278,15 @@ impl Scheduler {
             next.state = TaskState::Running;
             new_ctx = &next.context as *const TaskContext;
             new_cr3 = next.cr3;
+            new_kernel_stack = next.kernel_stack;
+            new_is_kernel = next.is_kernel;
         }
 
-        // Perform context switch with saved pointers and CR3
+        // Update TSS RSP0 so ring-3 interrupts land on the correct task stack
         unsafe {
+            crate::arch::tss::update_rsp0(new_kernel_stack as u64);
+            CURRENT_KSTACK = new_kernel_stack;
+            CURRENT_IS_KERNEL = new_is_kernel;
             context_switch(old_ctx, new_ctx, new_cr3);
         }
     }
@@ -259,6 +297,13 @@ impl Scheduler {
             task.state = TaskState::Blocked;
         }
         self.schedule();
+    }
+
+    /// Terminate current task
+    pub fn terminate_current(&mut self) {
+        if let Some(ref mut task) = self.current_mut() {
+            task.state = TaskState::Terminated;
+        }
     }
 
     /// Wake up a task
@@ -278,26 +323,6 @@ pub static mut SCHEDULER: Scheduler = Scheduler::new();
 extern "C" {
     fn context_switch(old: *mut TaskContext, new: *const TaskContext, new_cr3: usize);
     fn switch_to_user(user_stack: usize, user_entry: usize);
-}
-
-/// Switch to a new task
-pub fn switch_to(new_task: &Task) {
-    let current = unsafe { SCHEDULER.current_mut() };
-    if let Some(curr) = current {
-        if curr.state == TaskState::Running {
-            curr.state = TaskState::Ready;
-        }
-    }
-
-    // Note: In a full implementation, we'd save current context and switch
-    // For now, we just update the state
-    // unsafe {
-    //     context_switch(&mut curr.context, &new_task.context);
-    // }
-
-    if let Some(ref mut task) = unsafe { SCHEDULER.current_mut() } {
-        task.state = TaskState::Running;
-    }
 }
 
 /// Initialize the scheduler

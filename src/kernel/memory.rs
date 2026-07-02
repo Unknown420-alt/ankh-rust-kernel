@@ -30,6 +30,9 @@ impl PhysicalMemoryManager {
         // Reserve pages for bitmap
         let bitmap_ptr = bitmap_start as *mut u64;
 
+        // Zero the bitmap before use (uninitialized memory contains garbage)
+        core::ptr::write_bytes(bitmap_ptr as *mut u8, 0, bitmap_size);
+
         // Reserve kernel pages
         let kernel_pages = (kernel_end + PAGE_SIZE - 1) / PAGE_SIZE;
 

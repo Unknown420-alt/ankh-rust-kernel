@@ -126,7 +126,10 @@ impl TagStats {
 
     fn record_alloc(&mut self, size: usize) {
         self.total_allocated = self.total_allocated.wrapping_add(size);
-        self.current_usage = self.current_usage.wrapping_add(size);
+        // Saturating: prevents current_usage from *wrapping* past usize::MAX
+        // back to a small value, which would permanently break peak_usage
+        // tracking (peak_usage > wrapped-current_usage would be false).
+        self.current_usage = self.current_usage.saturating_add(size);
         if self.current_usage > self.peak_usage {
             self.peak_usage = self.current_usage;
         }
@@ -135,7 +138,9 @@ impl TagStats {
 
     fn record_free(&mut self, size: usize) {
         self.total_freed = self.total_freed.wrapping_add(size);
-        self.current_usage = self.current_usage.wrapping_sub(size);
+        // Saturating: prevents underflow when tag-mismatched frees (or
+        // eviction from the tag-map) subtract from the wrong counter.
+        self.current_usage = self.current_usage.saturating_sub(size);
         self.free_count = self.free_count.wrapping_add(1);
     }
 }
@@ -205,6 +210,92 @@ impl TraceLog {
 }
 
 // ---------------------------------------------------------------------------
+// Allocation-to-tag tracking
+// ---------------------------------------------------------------------------
+
+/// Maximum number of outstanding allocations tracked for tag attribution.
+///
+/// When the table fills, the oldest entry is evicted (ring-buffer replacement).
+/// Freed allocations whose tag has been evicted default to [`AllocationTag::Other`].
+const TAG_MAP_CAPACITY: usize = 512;
+
+/// Fixed-size mapping from allocation address → original [`AllocationTag`].
+///
+/// Enables [`record_free`] to determine the tag that was active *when the
+/// allocation was made*, rather than reading the (potentially stale) currently-
+/// active tag.
+struct AllocationTagMap {
+    /// Addresses of live (unfreed) allocations. `0` is reserved as "empty"
+    /// since no kernel allocation returns the null page.
+    addrs: [usize; TAG_MAP_CAPACITY],
+    /// Tag discriminants corresponding to each address.
+    tags: [u8; TAG_MAP_CAPACITY],
+    /// Number of live entries currently stored.
+    len: usize,
+    /// Next insertion slot (overwrites oldest entry when `len == CAPACITY`).
+    cursor: usize,
+}
+
+impl AllocationTagMap {
+    const fn new() -> Self {
+        // SAFETY: zero-initialized memory is valid for [usize; N] and [u8; N].
+        unsafe {
+            AllocationTagMap {
+                addrs: core::mem::zeroed(),
+                tags: core::mem::zeroed(),
+                len: 0,
+                cursor: 0,
+            }
+        }
+    }
+
+    /// Record that a new allocation at `addr` was created under `tag`.
+    fn insert(&mut self, addr: usize, tag: u8) {
+        if addr == 0 {
+            return; // null pointer — nothing to track
+        }
+        if self.len < TAG_MAP_CAPACITY {
+            self.len += 1;
+        }
+        self.addrs[self.cursor] = addr;
+        self.tags[self.cursor] = tag;
+        self.cursor = (self.cursor + 1) % TAG_MAP_CAPACITY;
+    }
+
+    /// Look up the tag for `addr`, remove the entry, and return the tag.
+    ///
+    /// Returns `None` if `addr` is not found (e.g. evicted or never tracked).
+    ///
+    /// # Correctness
+    ///
+    /// Uses tombstoning (sets `addrs[i] = 0`) instead of compact-on-remove.
+    /// Compact-on-remove assumed entries are stored linearly at `0..len`, but
+    /// after the ring buffer wraps (≥TAG_MAP_CAPACITY inserts), entries are
+    /// scattered throughout the array — swapping with `addrs[len-1]` could
+    /// overwrite a *live* entry, permanently losing its tag association.
+    fn lookup_and_remove(&mut self, addr: usize) -> Option<u8> {
+        if addr == 0 || self.len == 0 {
+            return None;
+        }
+        // Scan the entire ring buffer (tombstone-safe).  Entries at indices
+        // that were never written have `addrs[i] == 0` from zeroed init, so
+        // they won't falsely match a real allocation address.
+        for i in 0..TAG_MAP_CAPACITY {
+            if self.addrs[i] == addr {
+                let tag = self.tags[i];
+                // Tombstone — do NOT compact (see doc comment above).
+                self.addrs[i] = 0;
+                if self.len > 0 {
+                    self.len -= 1;
+                }
+                return Some(tag);
+            }
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Global profiler state
 // ---------------------------------------------------------------------------
 
@@ -222,6 +313,8 @@ struct ProfilerInner {
     stats: [TagStats; 4],
     /// Ring-buffer trace log.
     trace: TraceLog,
+    /// Allocation-to-tag tracking for correct free attribution.
+    tag_map: AllocationTagMap,
 }
 
 /// This is the global singleton – safe because the kernel is single-CPU and
@@ -230,8 +323,9 @@ static mut PROFILER: ProfilerInner = ProfilerInner {
     active_tag: AtomicU8::new(AllocationTag::Other as u8),
     enabled: AtomicBool::new(false),
     tick: AtomicU64::new(0),
-    stats: [TagStats::zero(), TagStats::zero(), TagStats::zero(), TagStats::zero()],
+    stats: [TagStats::zero(); 4],
     trace: TraceLog::new(),
+    tag_map: AllocationTagMap::new(),
 };
 
 // ---------------------------------------------------------------------------
@@ -288,6 +382,9 @@ pub fn record_alloc(size: usize, address: usize) {
     let tag = unsafe { AllocationTag::from_u8(tag_val) };
 
     inner.stats[tag_val as usize].record_alloc(size);
+    // Record the tag so that record_free can attribute the free to the
+    // correct tag even if the active tag has changed by then.
+    inner.tag_map.insert(address, tag_val);
 
     inner.trace.push(TraceEntry {
         timestamp: tick,
@@ -305,14 +402,17 @@ pub fn record_free(size: usize, address: usize) {
         return;
     }
     let tick = inner.tick.fetch_add(1, Ordering::Relaxed);
-    // For frees we don't know the tag unless the caller tells us.
-    // We record under the *active* tag as a best-effort approximation
-    // (or the caller can set the tag before freeing).
-    let tag_val = inner.active_tag.load(Ordering::Relaxed);
+
+    // Look up the tag that was active WHEN the allocation was made, so that
+    // freeing after the active tag changes still attributes to the correct
+    // category.  Fall back to the current active tag if the address wasn't
+    // tracked (evicted from the ring buffer or never recorded).
+    let tag_val = inner
+        .tag_map
+        .lookup_and_remove(address)
+        .unwrap_or_else(|| inner.active_tag.load(Ordering::Relaxed));
     let tag = unsafe { AllocationTag::from_u8(tag_val) };
 
-    // We need the original allocation size to record accurate stats.
-    // If the caller doesn't provide it, we just record the event.
     inner.stats[tag_val as usize].record_free(size);
 
     inner.trace.push(TraceEntry {
