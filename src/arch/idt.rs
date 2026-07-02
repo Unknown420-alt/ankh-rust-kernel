@@ -188,6 +188,13 @@ pub extern "C" fn isr_dispatch(frame: *mut InterruptFrame, vector: u64) {
                 if TIMER_TICKS % 500 == 0 {
                     crate::kernel::self_heal::self_heal_tick();
                 }
+
+                // Force context switch every 10 ticks (100ms)
+                // This preempts ring 3 tasks that never yield
+                if TIMER_TICKS % 10 == 0 {
+                    crate::kernel::scheduler::SCHEDULER.yield_now();
+                }
+
                 crate::arch::boot::pic::end_of_interrupt(0);
             }
         }

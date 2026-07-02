@@ -122,6 +122,11 @@ pub unsafe extern "C" fn syscall_entry() {
         "mov ds, ax",
         "mov es, ax",
 
+        // ── Re-enable interrupts (syscall cleared IF via FMASK) ──────
+        // Without this, the kernel blocks forever on serial_read_buf
+        // because hardware interrupts (timer, keyboard, serial) can't fire.
+        "sti",
+
         // ── Remap args from Linux syscall ABI to C ABI ────────────────
         // User: RAX=syscall_num, RDI=arg1, RSI=arg2, RDX=arg3
         // C ABI: RDI=syscall_num, RSI=arg1, RDX=arg2, RCX=arg3
@@ -157,6 +162,8 @@ pub unsafe extern "C" fn syscall_entry() {
 
         // ── Return to user mode ──────────────────────────────────────
         // sysretq loads RIP from RCX, RFLAGS from R11 (both restored above)
+        // Clear IF before sysret — user RFLAGS (from R11) will restore it
+        "cli",
         "sysretq",
 
         ksp = in(reg) kernel_sp,
