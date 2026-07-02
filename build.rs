@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=boot32.S");
     println!("cargo:rerun-if-changed=entry64.S");
     println!("cargo:rerun-if-changed=src/arch/isr_stubs.S");
+    println!("cargo:rerun-if-changed=src/arch/boot/user_shell.S");
     println!("cargo:rustc-link-arg=-Tankh.ld");
 
     let out_dir = env::var("OUT_DIR").unwrap();

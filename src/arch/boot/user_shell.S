@@ -6,13 +6,21 @@
 .section .text, "ax"
 .globl _user_start
 _user_start:
+    /* VGA marker: 'R3' = code started */
+    mov rax, 0xB8000
+    mov word ptr [rax], 0x0F52      /* 'R' */
+    mov word ptr [rax+2], 0x0F33    /* '3' */
 .Lloop:
+    /* VGA: write 'W' before syscall = about to write */
+    mov word ptr [rax+4], 0x0F57    /* 'W' */
     /* Print prompt "/ $ " */
     lea rsi, [rip + prompt_str]
     mov rdx, 4
     mov rdi, 1
     mov rax, 1            /* SYS_WRITE */
     syscall
+    /* VGA: write 'K' after syscall = syscall completed */
+    mov word ptr [rax+4], 0x0F4B    /* 'K' */
 
     /* Read line from stdin */
     lea rsi, [rip + line_buf]

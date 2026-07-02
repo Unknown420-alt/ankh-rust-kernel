@@ -153,12 +153,17 @@ pub extern "C" fn isr_dispatch(frame: *mut InterruptFrame, vector: u64) {
                 return;
             }
 
-            // Unrecoverable page fault
-            crate::kernel::io::early_print("EXC:PF at 0x");
-            crate::kernel::io::early_print_hex(fault_addr);
-            crate::kernel::io::early_print(" ec=");
-            crate::kernel::io::early_print_hex(ec as usize);
-            crate::kernel::io::early_print("\n");
+            // Unrecoverable page fault — print once per unique address to avoid flood
+            static mut LAST_PF: usize = 0;
+            let last = unsafe { LAST_PF };
+            if fault_addr != last {
+                unsafe { LAST_PF = fault_addr; }
+                crate::kernel::io::early_print("EXC:PF at 0x");
+                crate::kernel::io::early_print_hex(fault_addr);
+                crate::kernel::io::early_print(" ec=");
+                crate::kernel::io::early_print_hex(ec as usize);
+                crate::kernel::io::early_print("\n");
+            }
         }
         16 => { crate::kernel::io::early_print("EXC:MF\n"); }
         17 => { crate::kernel::io::early_print("EXC:AC\n"); }
@@ -169,6 +174,12 @@ pub extern "C" fn isr_dispatch(frame: *mut InterruptFrame, vector: u64) {
             unsafe {
                 TIMER_TICKS += 1;
                 crate::kernel::time::increment_ticks();
+
+                // Always print for first 5 ticks to confirm timer fires
+                if TIMER_TICKS <= 5 {
+                    crate::kernel::io::early_print("[T]");
+                }
+
                 // Run neural memory scheduler inference every tick
                 if TIMER_TICKS % 50 == 0 {
                     crate::kernel::neural_mem::neural_sched_tick();
