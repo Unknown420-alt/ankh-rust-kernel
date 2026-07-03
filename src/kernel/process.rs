@@ -73,6 +73,11 @@ pub struct Process {
     // Saved user context for signal handler sigreturn
     pub signal_frame_rip: usize,
     pub signal_frame_rsp: usize,
+    // Scheduler task ID (-1 = no task)
+    pub task_id: i32,
+    // Child PIDs for reparenting
+    pub children: [u32; 32],
+    pub child_count: u8,
 }
 
 impl Process {
@@ -102,6 +107,9 @@ impl Process {
             pending_signals: 0,
             signal_frame_rip: 0,
             signal_frame_rsp: 0,
+            task_id: -1,
+            children: [0; 32],
+            child_count: 0,
         };
 
         p.cwd[0] = b'/';
@@ -139,10 +147,11 @@ pub static mut PROCESSES: [Option<Process>; MAX_PROCESSES] = [None; MAX_PROCESSE
 pub fn create_process(name: &str) -> Option<u32> {
     unsafe {
         let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
+        let parent_pid = CURRENT_PID.load(Ordering::SeqCst);
 
         for i in 0..MAX_PROCESSES {
             if PROCESSES[i].is_none() {
-                PROCESSES[i] = Some(Process::new(pid, 0, name));
+                PROCESSES[i] = Some(Process::new(pid, parent_pid, name));
                 return Some(pid);
             }
         }
@@ -458,12 +467,30 @@ pub fn check_pending_signals(pid: u32) -> bool {
 /// Free per-process resources when a process exits.
 /// Should be called when a process transitions to Zombie state.
 pub fn cleanup_process(pid: u32) {
+    // 1. Reparent all children to PID 1 (init)
+    unsafe {
+        for i in 0..MAX_PROCESSES {
+            if let Some(ref mut p) = PROCESSES[i] {
+                if p.ppid == pid && p.pid != 1 {
+                    p.ppid = 1;
+                }
+            }
+        }
+    }
+
+    // 2. Free per-process page tables if the process had its own PML4
     if let Some(p) = get_process(pid) {
-        // Free per-process page tables if the process had its own PML4
         if p.pml4_phys != 0 {
             unsafe {
                 crate::kernel::paging::destroy_process_pml4(p.pml4_phys);
             }
+        }
+    }
+
+    // 3. Close all open file descriptors
+    unsafe {
+        for i in 0..crate::kernel::syscall::MAX_OPEN_FILES {
+            crate::kernel::syscall::OPEN_FILES[i] = None;
         }
     }
 }

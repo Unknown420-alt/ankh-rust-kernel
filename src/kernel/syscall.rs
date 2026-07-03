@@ -960,7 +960,15 @@ pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u
                         crate::kernel::io::early_print("[EXEC] User CR3: ");
                         crate::kernel::io::early_print_hex(cr3);
                         crate::kernel::io::early_print("\n");
-                        
+
+                        // Spawn user task and wire task_id to process
+                        let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+                        if let Some(task_id) = crate::kernel::scheduler::SCHEDULER.spawn_user(entry, stack_top, cr3, cur_pid) {
+                            if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
+                                p.task_id = task_id as i32;
+                            }
+                        }
+
                         crate::kernel::io::early_print("[EXEC] Entering user mode...\n");
                         crate::arch::context::enter_user_mode(entry, stack_top, cr3);
                     }
@@ -1114,12 +1122,16 @@ pub fn do_exit(code: i32) -> ! {
             p.exit_code = code;
             p.state = crate::kernel::process::ProcessState::Zombie;
         }
-        // Wake parent if it's waiting
-        if let Some(parent) = crate::kernel::process::get_process(cur_pid).and_then(|p| {
-            crate::kernel::process::get_process_mut(p.ppid)
-        }) {
-            if parent.state == crate::kernel::process::ProcessState::Sleeping {
-                parent.state = crate::kernel::process::ProcessState::Running;
+        // Reparent children, free page tables, close FDs
+        crate::kernel::process::cleanup_process(cur_pid);
+        // Wake parent if it's sleeping
+        if let Some(p) = crate::kernel::process::get_process(cur_pid) {
+            let ppid = p.ppid;
+            if let Some(parent) = crate::kernel::process::get_process(ppid) {
+                let parent_task_id = parent.task_id;
+                if parent_task_id >= 0 {
+                    crate::kernel::scheduler::SCHEDULER.wake_task(parent_task_id as usize);
+                }
             }
         }
         crate::kernel::scheduler::SCHEDULER.terminate_current();
@@ -1158,24 +1170,11 @@ pub fn do_wait4(pid: isize, status_ptr: *mut i32, _options: usize) -> isize {
             }
         }
 
-        // No zombie children found — mark self sleeping and yield
+        // No zombie children found — block until woken by do_exit
         unsafe {
-            if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
-                p.state = crate::kernel::process::ProcessState::Sleeping;
-            }
-            crate::kernel::scheduler::SCHEDULER.yield_now();
+            crate::kernel::scheduler::SCHEDULER.block_current();
         }
-
-        // After waking up, recheck (timeout after ~1 second of ticks)
-        // For simplicity, just try a few times then return -1 (ECHILD)
-        static mut WAIT_COUNT: u32 = 0;
-        unsafe {
-            WAIT_COUNT += 1;
-            if WAIT_COUNT > 1000 {
-                WAIT_COUNT = 0;
-                return -1; // ECHILD
-            }
-        }
+        // After waking up (by do_exit calling wake_task), re-scan from the top
     }
 }
 
