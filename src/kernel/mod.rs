@@ -10,6 +10,7 @@ pub mod capability;
 pub mod device;
 pub mod disk;
 pub mod elf;
+pub mod fd_table;
 pub mod gpu_cmd;
 pub mod heap;
 pub mod intent;

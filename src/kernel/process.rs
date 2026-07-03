@@ -78,6 +78,8 @@ pub struct Process {
     // Child PIDs for reparenting
     pub children: [u32; 32],
     pub child_count: u8,
+    // Per-process file descriptor table
+    pub fd_table: crate::kernel::fd_table::FdTable,
 }
 
 impl Process {
@@ -110,6 +112,7 @@ impl Process {
             task_id: -1,
             children: [0; 32],
             child_count: 0,
+            fd_table: crate::kernel::fd_table::FdTable::new(),
         };
 
         p.cwd[0] = b'/';
