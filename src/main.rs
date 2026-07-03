@@ -76,7 +76,7 @@ pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
     kernel::init();
 
     kernel::io::early_print("[HEAP] Init...\n");
-    kernel::heap::init(0x400000, 0x400000); // heap at 4MB, safely past kernel binary at 1MB
+    kernel::heap::init(0x400000, 0x400000); // heap at 4MB, 4MB size (identity-mapped region)
 
     kernel::io::early_print("[MEMTIERS] Init...\n");
     kernel::memory_tiers::tier_init(0x800000, 0x2000000); // 32MB for AI tier pools (weights, kvcache, activation)

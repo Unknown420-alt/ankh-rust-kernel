@@ -484,6 +484,9 @@ pub mod shell {
                 "echo" => self.cmd_echo(),
                 "exit" | "quit" => self.running = false,
                 "reboot" => self.cmd_reboot(),
+                "forktest" => {
+                    self.cmd_forktest();
+                },
                 "ring3" => {
                     crate::kernel::io::early_print("R3: calling ring3_shell_entry\n");
                     crate::userspace::ring3::ring3_shell_entry();
@@ -1043,6 +1046,29 @@ pub mod shell {
                 }
             } else {
                 self.println("ps: no process information available");
+            }
+        }
+
+        fn cmd_forktest(&self) {
+            self.println("forktest: calling do_fork()...");
+            let pid = crate::kernel::syscall::do_fork();
+            if pid < 0 {
+                self.println("forktest: fork failed");
+                return;
+            }
+            let cur_pid = unsafe {
+                crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst)
+            };
+            if pid == 0 {
+                // Should not reach here from kernel shell (fork returns child pid, not 0)
+                self.println("forktest: child running");
+            } else {
+                self.println("forktest: parent got child pid=");
+                let mut buf = [0u8; 16];
+                let s = crate::kernel::syscall::u64_to_str(pid as u64);
+                let mut i = 0;
+                while i < s.len() && i < 15 { buf[i] = s.as_bytes()[i]; i += 1; }
+                if let Ok(s) = core::str::from_utf8(&buf[..i]) { self.println(s); }
             }
         }
 
