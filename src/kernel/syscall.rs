@@ -858,20 +858,204 @@ pub fn do_pipe(fds: *mut i32) -> isize {
 }
 
 pub fn do_clone(_flags: usize, _stack: usize, _parent_tid: usize, _new_tls: usize) -> isize {
-    let parent_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-    match crate::kernel::process::create_process("child") {
-        Some(child_pid) => {
-            // Set parent PID on the child
+    // Legacy clone stub — use do_fork for actual fork semantics
+    do_fork()
+}
+
+/// Fork: duplicate the calling process.
+///
+/// The parent is inside `syscall_handler` when this is called.  The kernel
+/// stack holds the 15-register frame pushed by `syscall_entry`.  The child
+/// is created with a **context_switch**-compatible frame so that when the
+/// scheduler picks it up, `context_switch` restores the child's registers
+/// and does `sysretq` back to ring 3 at the same instruction after the
+/// fork syscall, with RAX = 0.
+pub fn do_fork() -> isize {
+    unsafe {
+        let cur_pid = crate::kernel::process::CURRENT_PID
+            .load(core::sync::atomic::Ordering::SeqCst);
+
+        // ── 1. Create child process ──────────────────────────────────
+        let child_pid = match crate::kernel::process::create_process("child") {
+            Some(p) => p,
+            None => return -11, // EAGAIN
+        };
+
+        // Wire parent ↔ child relationship
+        if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+            child.ppid = cur_pid;
+        }
+        if let Some(parent) = crate::kernel::process::get_process_mut(cur_pid) {
+            let idx = parent.child_count as usize;
+            if idx < 32 {
+                parent.children[idx] = child_pid;
+                parent.child_count += 1;
+            }
+            // Copy parent's CWD
+            let cwd = parent.cwd;
             if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
-                child.ppid = parent_pid;
-                // Copy parent's CWD
-                if let Some(parent) = crate::kernel::process::get_process(parent_pid) {
-                    child.cwd = parent.cwd;
+                child.cwd = cwd;
+            }
+        }
+
+        // ── 2. Duplicate page tables (CoW) ───────────────────────────
+        let parent_cr3 = crate::arch::cpu::cr3() as usize;
+        let child_pml4 = match crate::kernel::paging::cow_duplicate_pml4(parent_cr3) {
+            Some(p) => p,
+            None => return -11,
+        };
+        if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+            child.pml4_phys = child_pml4;
+        }
+
+        // ── 3. Duplicate fd table ────────────────────────────────────
+        if let Some(parent) = crate::kernel::process::get_process(cur_pid) {
+            let fd_copy = parent.fd_table;
+            if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+                child.fd_table = fd_copy;
+            }
+        }
+
+        // ── 4. Read parent's syscall-entry register frame ────────────
+        //
+        // syscall_entry pushes 15 registers (120 bytes) starting from
+        // CURRENT_KSTACK.  Layout (context.rs comment block):
+        //
+        //   Offset | Register | Purpose
+        //   0      | rbp      |
+        //   8      | rax      | syscall number
+        //   16     | rbx      |
+        //   24     | rcx      | = user RIP  (for sysretq)
+        //   32     | rdx      |
+        //   40     | rsi      |
+        //   48     | rdi      |
+        //   56     | r8       |
+        //   64     | r9       |
+        //   72     | r11      | = user RFLAGS (for sysretq)
+        //   80     | r12      |
+        //   88     | r13      |
+        //   96     | r14      |
+        //   104    | r15      |
+        //   112    | rsp      | user stack pointer
+        //
+        let parent_kstack = crate::kernel::scheduler::CURRENT_KSTACK;
+        let parent_frame = (parent_kstack - 120) as *const usize;
+
+        let p_rbp  = *parent_frame.add(0);
+        let p_rax  = *parent_frame.add(1);
+        let p_rbx  = *parent_frame.add(2);
+        let p_rcx  = *parent_frame.add(3);   // user RIP
+        let p_rdx  = *parent_frame.add(4);
+        let p_rsi  = *parent_frame.add(5);
+        let p_rdi  = *parent_frame.add(6);
+        let p_r8   = *parent_frame.add(7);
+        let p_r9   = *parent_frame.add(8);
+        let p_r11  = *parent_frame.add(9);   // user RFLAGS
+        let p_r12  = *parent_frame.add(10);
+        let p_r13  = *parent_frame.add(11);
+        let p_r14  = *parent_frame.add(12);
+        let p_r15  = *parent_frame.add(13);
+        let _p_ursp = *parent_frame.add(14);  // user RSP (unused here)
+
+        // ── 5. Allocate child kernel stack ────────────────────────────
+        let child_kstack_base = crate::kernel::heap::kmalloc(0x4000) as usize;
+        if child_kstack_base == 0 {
+            return -11;
+        }
+        let child_kstack_top = child_kstack_base + 0x4000;
+
+        // ── 6. Build a context_switch-compatible frame ────────────────
+        //
+        // context_switch pushes:  rbp, rax, rbx, rcx, rdx, rdi, rsi,
+        //                         r8, r9, r10, r11, r12, r13, r14, r15
+        // and pops in reverse:    r15, r14, r13, r12, r11, r10, r9, r8,
+        //                         rsi, rdi, rdx, rcx, rbx, rax, rbp
+        //
+        // Stack layout after pushes (low → high):
+        //   [0]   r15      [48]  r9       [96]  rbx
+        //   [8]   r14      [56]  r8       [104] rax
+        //   [16]  r13      [64]  rsi      [112] rbp
+        //   [24]  r12      [72]  rdi
+        //   [32]  r11      [80]  rdx
+        //   [40]  r10      [88]  rcx
+        //
+        // After pops, sysretq uses RCX for RIP and R11 for RFLAGS.
+        //
+        let child_frame_base = child_kstack_top - 120;
+        let child_frame = child_frame_base as *mut usize;
+
+        child_frame.add(0).write(p_r15);           // r15
+        child_frame.add(1).write(p_r14);           // r14
+        child_frame.add(2).write(p_r13);           // r13
+        child_frame.add(3).write(p_r12);           // r12
+        child_frame.add(4).write(p_r11);           // r11 = user RFLAGS → sysretq
+        child_frame.add(5).write(0);               // r10 (scratch, zeroed)
+        child_frame.add(6).write(p_r9);            // r9
+        child_frame.add(7).write(p_r8);            // r8
+        child_frame.add(8).write(p_rsi);           // rsi
+        child_frame.add(9).write(p_rdi);           // rdi
+        child_frame.add(10).write(p_rdx);          // rdx
+        child_frame.add(11).write(p_rcx);          // rcx = user RIP → sysretq
+        child_frame.add(12).write(p_rbx);          // rbx
+        child_frame.add(13).write(0);              // rax = 0  (child fork return value)
+        child_frame.add(14).write(p_rbp);          // rbp
+
+        // ── 7. Create child Task ──────────────────────────────────────
+        let child_task_id = {
+            let mut id = 0usize;
+            for i in 0..256usize {
+                if unsafe { crate::kernel::scheduler::SCHEDULER.get_task(i).is_none() } {
+                    id = i;
+                    break;
                 }
             }
-            child_pid as isize
+            id
+        };
+
+        let child_ctx = crate::kernel::scheduler::TaskContext {
+            rax: 0,
+            rbx: 0,
+            rcx: 0,
+            rdx: 0,
+            rsi: 0,
+            rdi: 0,
+            rbp: 0,
+            r8: 0,
+            r9: 0,
+            r10: 0,
+            r11: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+            rip: crate::arch::context::syscall_entry as *const () as usize,
+            rsp: child_frame_base, // context_switch loads RSP from here
+            rflags: 0x200,
+            fpu_state: [0u8; 512],
+        };
+
+        let child_task = crate::kernel::scheduler::Task {
+            id: child_task_id,
+            state: crate::kernel::scheduler::TaskState::Ready,
+            context: child_ctx,
+            kernel_stack: child_kstack_top, // TSS RSP0
+            user_stack: 0,
+            priority: 1,
+            is_kernel: false,
+            pid: child_pid,
+            cr3: child_pml4,
+        };
+
+        unsafe {
+            crate::kernel::scheduler::SCHEDULER.spawn_with_id(child_task_id, child_task);
         }
-        None => -1,
+
+        // ── 8. Wire child process → task ──────────────────────────────
+        if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+            child.task_id = child_task_id as i32;
+        }
+
+        child_pid as isize
     }
 }
 
@@ -1214,7 +1398,7 @@ pub extern "C" fn syscall_handler(
         SYS_NANOSLEEP => do_nanosleep(arg1 as *const Timespec, arg2 as *mut Timespec),
         SYS_DUP => do_dup(arg1),
         SYS_DUP2 => do_dup2(arg1, arg2),
-        SYS_FORK => do_clone(0, 0, 0, 0),
+        SYS_FORK => do_fork(),
         SYS_WAIT4 => do_wait4(arg1 as isize, arg2 as *mut i32, arg3),
         SYS_KILL => do_kill(arg1 as u32, arg2 as i32),
         SYS_UNLINK => {

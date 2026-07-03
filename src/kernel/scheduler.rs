@@ -238,6 +238,14 @@ impl Scheduler {
         self.tasks[id].as_mut()
     }
 
+    /// Insert a task at a specific slot (used by fork to place child at a known id)
+    pub fn spawn_with_id(&mut self, id: usize, task: Task) {
+        self.tasks[id] = Some(task);
+        if id >= self.task_count {
+            self.task_count = id + 1;
+        }
+    }
+
     /// Schedule next task (round-robin)
     pub fn schedule(&mut self) {
         if self.task_count == 0 {
