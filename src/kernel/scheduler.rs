@@ -40,6 +40,9 @@ pub struct TaskContext {
     pub rip: usize,
     pub rsp: usize,
     pub rflags: usize,
+    /// FXSAVE area: XMM0-15, MXCSR, FCW, FSW, FTW, FOP, FIP, FDP, etc.
+    /// 16-byte aligned (offset 144 = 9*16)
+    pub fpu_state: [u8; 512],
 }
 
 impl TaskContext {
@@ -78,6 +81,14 @@ impl TaskContext {
             rip,
             rsp,
             rflags: 0x200,
+            fpu_state: {
+                // Default FXSAVE state: FCW=0x037F (round to nearest, all exceptions masked)
+                // MXCSR=0x1F80 (all exceptions masked, round to nearest)
+                let mut s = [0u8; 512];
+                s[0] = 0x7F; s[1] = 0x03;  // FCW at offset 0
+                s[24] = 0x80; s[25] = 0x1F; // MXCSR at offset 24
+                s
+            },
         }
     }
 }

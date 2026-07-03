@@ -264,6 +264,9 @@ pub unsafe extern "C" fn context_switch(
     let is_user = !crate::kernel::scheduler::CURRENT_IS_KERNEL;
 
     core::arch::asm!(
+        // Save FPU state (non-destructive, does not affect flags)
+        "fxsave [{fpu_old}]",
+
         // Save callee-saved registers to current stack
         "push rbp",
         "push rax",
@@ -311,6 +314,9 @@ pub unsafe extern "C" fn context_switch(
         "pop rax",
         "pop rbp",
 
+        // Restore FPU state
+        "fxrstor [{fpu_new}]",
+
         // Branch: user task needs sysretq, kernel task uses ret
         "cmp byte ptr [{is_user_flag}], 0",
         "je 2f",
@@ -327,6 +333,8 @@ pub unsafe extern "C" fn context_switch(
         "ret",
 
         rsp_off = const { core::mem::offset_of!(TaskContext, rsp) },
+        fpu_old = in(reg) ((old_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *mut u8,
+        fpu_new = in(reg) ((new_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *const u8,
         is_user_flag = in(reg) &is_user as *const bool,
         options(noreturn)
     );
