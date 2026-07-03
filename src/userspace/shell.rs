@@ -177,10 +177,16 @@ pub mod shell {
         }
 
         fn process_key(&mut self) {
-            // First: drain serial ring buffer (filled by COM1 IRQ4 handler)
+            // When ring3 shell owns serial, discard all ring buffer data
             while unsafe {
                 crate::kernel::io::RX_HEAD != crate::kernel::io::RX_TAIL
             } {
+                if crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed) {
+                    unsafe {
+                        crate::kernel::io::RX_TAIL = (crate::kernel::io::RX_TAIL + 1) % 256;
+                    }
+                    return;
+                }
                 let byte = unsafe {
                     let b = crate::kernel::io::RX_BUF[crate::kernel::io::RX_TAIL];
                     crate::kernel::io::RX_TAIL = (crate::kernel::io::RX_TAIL + 1) % 256;
@@ -188,8 +194,9 @@ pub mod shell {
                 };
                 self.process_byte(byte);
             }
-            // Second: poll UART directly in case IRQ4 doesn't fire
-            // (QEMU serial often doesn't trigger interrupts for stdin data)
+            if crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             while crate::kernel::io::serial_has_byte() {
                 let byte = crate::kernel::io::serial_read_byte();
                 self.process_byte(byte);

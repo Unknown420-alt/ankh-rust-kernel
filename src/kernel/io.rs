@@ -151,6 +151,10 @@ pub static mut RX_COUNT: u64 = 0;
 pub static mut RX_HEAD: usize = 0;
 pub static mut RX_TAIL: usize = 0;
 pub static mut RX_FIRST_BYTE: bool = true;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// When true, the kernel shell skips serial input (ring3 shell owns the serial line)
+pub static RING3_FOREGROUND: AtomicBool = AtomicBool::new(false);
 
 pub unsafe fn inb(port: u16) -> u8 {
     let val: u8;
@@ -234,8 +238,8 @@ pub fn serial_read_byte() -> u8 {
 }
 
 /// Read up to `count` bytes from the serial ring buffer into `buf`.
-/// Returns number of bytes read, or -1 if no data available.
-/// Non-blocking: returns immediately with available data.
+/// Returns number of bytes read, or -1 if no data available after timeout.
+/// When ring3 is foreground, spin-waits for data (timer preempts us).
 pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
     if count == 0 {
         return 0;
@@ -252,29 +256,56 @@ pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
         }
     }
 
-    // If ring buffer empty, try UART poll with SHORT timeout (5 iterations)
-    if total == 0 {
-        for _ in 0..5 {
+    if total > 0 {
+        return total as isize;
+    }
+
+    // If ring buffer empty and ring3 owns serial, spin-wait for IRQ to fill it
+    let r3 = crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed);
+    if r3 {
+        // Spin up to ~50ms. Timer IRQ fires at 100Hz = every 10ms.
+        // Each iteration: check ring buffer, check UART, pause.
+        for _ in 0..100000 {
+            unsafe {
+                while RX_HEAD != RX_TAIL && total < count {
+                    let b = RX_BUF[RX_TAIL];
+                    RX_TAIL = (RX_TAIL + 1) % 256;
+                    *buf.add(total) = b;
+                    total += 1;
+                }
+            }
+            if total > 0 {
+                return total as isize;
+            }
+            // Also try UART
             unsafe {
                 if serial_has_byte() {
                     let b = serial_read_byte();
                     *buf.add(total) = b;
                     total += 1;
-                    // Echo character for interactive use
-                    early_print(core::str::from_utf8(&[b]).unwrap_or(""));
                     break;
-                } else {
-                    core::arch::asm!("pause");
                 }
             }
+            unsafe { core::arch::asm!("pause"); }
         }
+        return if total > 0 { total as isize } else { -1 };
     }
 
-    if total > 0 {
-        total as isize
-    } else {
-        -1
+    // Non-ring3 path: short poll (original behavior)
+    for _ in 0..5 {
+        unsafe {
+            if serial_has_byte() {
+                let b = serial_read_byte();
+                *buf.add(total) = b;
+                total += 1;
+                early_print(core::str::from_utf8(&[b]).unwrap_or(""));
+                break;
+            }
+        }
+        unsafe { core::arch::asm!("pause"); }
     }
+
+    if total > 0 { total as isize } else { -1 }
 }
 
 /// Early print before serial is initialized

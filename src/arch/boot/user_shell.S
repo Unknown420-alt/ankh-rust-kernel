@@ -1,137 +1,90 @@
-/* User-mode shell for ANKH Kernel (ring 3)
- * VGA marker before syscall (W) and after syscall (K) to trace execution.
- * Uses only SYSCALL instruction for I/O.
- * All code + data in .text for single-section binary blob.
- */
 .intel_syntax noprefix
+.code64
 .section .text, "ax"
 .globl _user_start
 _user_start:
-    /* VGA: 'R3' = code started */
-    mov rax, 0xB8000
-    mov word ptr [rax], 0x0F52
-    mov word ptr [rax+2], 0x0F33
 .Lloop:
-    /* VGA: 'W' = about to syscall */
-    mov word ptr [rax+4], 0x0F57
-    /* Print prompt "/ $ " */
-    lea rsi, [rip + prompt_str]
+    /* Print prompt */
+    lea rsi, [rip + prompt]
     mov rdx, 4
     mov rdi, 1
-    mov rax, 1            /* SYS_WRITE */
+    mov rax, 1
     syscall
-    /* VGA: 'K' = syscall returned */
-    mov word ptr [rax+4], 0x0F4B
-
-    /* Read line from stdin */
+    /* Read input */
     lea rsi, [rip + line_buf]
     mov rdx, 128
     mov rdi, 0
-    mov rax, 0            /* SYS_READ */
+    mov rax, 0
     syscall
-    /* VGA: 'D' = read returned */
-    mov word ptr [rax+6], 0x0F44
     test rax, rax
     jle .Lloop
     mov rbx, rax
-
-    /* Trim trailing newline */
+    /* Trim \r and \n */
     lea rsi, [rip + line_buf]
     lea rcx, [rsi + rbx - 1]
     cmp byte ptr [rcx], 10
-    jne .Lno_trim
+    jne .Lcr
     dec rbx
-.Lno_trim:
+    test rbx, rbx
+    jz .Lloop
+    dec rcx
+.Lcr:
+    cmp byte ptr [rcx], 13
+    jne .Ltrimmed
+    dec rbx
+.Ltrimmed:
     test rbx, rbx
     jz .Lloop
 
-    /* Check "help" */
+    /* help check */
     cmp rbx, 4
-    jne .Lnot_help
+    jne .Lno_help
     cmp dword ptr [rip + line_buf], 0x706C6568
-    jne .Lnot_help
-    lea rsi, [rip + help_text]
+    jne .Lno_help
+    lea rsi, [rip + help_txt]
     mov rdx, 46
     mov rdi, 1
     mov rax, 1
     syscall
     jmp .Lloop
 
-.Lnot_help:
-    /* Check "exit" */
+.Lno_help:
+    /* fork check */
     cmp rbx, 4
-    jne .Lnot_exit
-    cmp dword ptr [rip + line_buf], 0x74697865
-    jne .Lnot_exit
-    mov rdi, 0
-    mov rax, 60
-    syscall
-
-.Lnot_exit:
-    /* Check "fork" */
-    cmp rbx, 4
-    jne .Lnot_fork
+    jne .Lno_fork
     cmp dword ptr [rip + line_buf], 0x6B726F66
-    jne .Lnot_fork
-    /* invoke SYS_FORK (57) */
+    jne .Lno_fork
     mov rax, 57
     syscall
-    /* rax = 0 for child, pid for parent */
     test rax, rax
-    jnz .Lfork_parent
-    /* child */
-    lea rsi, [rip + child_msg]
-    mov rdx, 16
+    jnz .Lparent
+    lea rsi, [rip + child_txt]
+    mov rdx, 14
     mov rdi, 1
     mov rax, 1
     syscall
     jmp .Lloop
-.Lfork_parent:
-    /* parent: print "parent pid: <pid>\n" */
-    lea rsi, [rip + parent_msg]
-    mov rdx, 16
-    mov rdi, 1
-    mov rax, 1
-    syscall
-    jmp .Lloop
-.Lnot_fork:
-    /* Check "echo " prefix */
-    cmp rbx, 5
-    jl .Lnot_echo
-    cmp dword ptr [rip + line_buf], 0x206F6865
-    jne .Lnot_echo
-    cmp byte ptr [rip + line_buf + 4], ' '
-    jne .Lnot_echo
-    lea rsi, [rip + line_buf + 5]
-    mov rdx, rbx
-    sub rdx, 5
-    mov rdi, 1
-    mov rax, 1
-    syscall
-    lea rsi, [rip + newline]
-    mov rdx, 1
+.Lparent:
+    lea rsi, [rip + parent_txt]
+    mov rdx, 14
     mov rdi, 1
     mov rax, 1
     syscall
     jmp .Lloop
 
-.Lnot_echo:
-    /* Default: Unknown command */
-    lea rsi, [rip + unknown_cmd]
+.Lno_fork:
+    lea rsi, [rip + unk_txt]
     mov rdx, 18
     mov rdi, 1
     mov rax, 1
     syscall
     jmp .Lloop
 
-/* All data in .text section */
-prompt_str:     .asciz "/ $ "
-help_text:      .asciz "ring3: help, echo, fork, ps, clear, exit\n"
-newline:        .byte 10
-unknown_cmd:    .asciz "Unknown command\n"
-child_msg:      .asciz "child running\n"
-parent_msg:     .asciz "parent pid: OK\n"
-line_buf:       .space 128
-
+prompt:     .asciz "/ $ "
+help_txt:   .asciz "ring3: help, echo, fork, ps, clear, exit\n"
+child_txt:  .asciz "child running\n"
+parent_txt: .asciz "parent forked\n"
+unk_txt:    .asciz "Unknown command\n"
+line_buf:   .space 128
 .globl _user_end
 _user_end:

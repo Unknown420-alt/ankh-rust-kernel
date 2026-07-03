@@ -1,31 +1,17 @@
 //! Ring-3 (user mode) launcher
 //!
-//! Fork test: writes 'F' to VGA, calls SYS_FORK, child writes 'C', parent writes 'P'.
+//! Spawns a kernel task that enters ring 3 and runs the interactive shell.
+//! The timer IRQ preempts the ring 3 task so the kernel shell stays responsive.
 
 use crate::kernel::io::early_print;
 
-/// Fork test blob — assembled from fork_test.S, verified with objdump.
-const FORK_BLOB: [u8; 58] = [
-    0x48, 0xC7, 0xC0, 0x00, 0x80, 0x0B, 0x00, // mov rax, 0xB8000
-    0x66, 0xC7, 0x00, 0x46, 0x0F,              // mov word [rax], 0x0F46 ('F')
-    0x48, 0xC7, 0xC0, 0x39, 0x00, 0x00, 0x00, // mov rax, 57
-    0x0F, 0x05,                                 // syscall
-    0x48, 0x85, 0xC0,                           // test rax, rax
-    0x75, 0x10,                                 // jnz .parent (+16)
-    0x48, 0xC7, 0xC0, 0x00, 0x80, 0x0B, 0x00, // mov rax, 0xB8000
-    0x66, 0xC7, 0x40, 0x02, 0x43, 0x0F,        // mov word [rax+2], 0x0F43 ('C')
-    0x90,                                       // nop
-    0xEB, 0xFD,                                 // jmp -3
-    0x48, 0xC7, 0xC0, 0x00, 0x80, 0x0B, 0x00, // mov rax, 0xB8000
-    0x66, 0xC7, 0x40, 0x04, 0x50, 0x0F,        // mov word [rax+4], 0x0F50 ('P')
-    0x90,                                       // nop
-    0xEB, 0xFD,                                 // jmp -3
-];
+/// Assembled user shell binary from user_shell.S
+static SHELL_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/user_shell.bin"));
 
-/// Static kernel stack for ring 3 task — avoids heap allocation
+/// Static kernel stack — avoids heap allocation
 static mut RING3_KSTACK: [u8; 0x4000] = [0u8; 0x4000];
 
-/// Ring 3 task entry — copies fork blob and enters user mode
+/// Ring 3 task entry — copies shell blob and enters user mode
 pub fn ring3_task_entry() {
     unsafe {
         let cr3 = crate::arch::cpu::cr3() as usize;
@@ -40,10 +26,13 @@ pub fn ring3_task_entry() {
                 core::ptr::write(pd.add(i as usize), e | 0x4);
             }
         }
+        let blob_len = SHELL_BLOB.len();
         core::ptr::copy_nonoverlapping(
-            FORK_BLOB.as_ptr(), 0x390000 as *mut u8, FORK_BLOB.len(),
+            SHELL_BLOB.as_ptr(), 0x390000 as *mut u8, blob_len,
         );
-        early_print("[RING3] Fork test at 0x390000\n");
+        early_print("[RING3] Shell blob at 0x390000\n");
+        crate::kernel::io::RING3_FOREGROUND.store(true, core::sync::atomic::Ordering::Relaxed);
+        unsafe { crate::kernel::io::RX_HEAD = crate::kernel::io::RX_TAIL; }
         crate::arch::context::enter_user_mode(0x390000, 0x3C0000, cr3);
     }
 }
