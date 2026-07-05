@@ -151,10 +151,11 @@ pub static mut RX_COUNT: u64 = 0;
 pub static mut RX_HEAD: usize = 0;
 pub static mut RX_TAIL: usize = 0;
 pub static mut RX_FIRST_BYTE: bool = true;
-use core::sync::atomic::{AtomicBool, Ordering};
 
-/// When true, the kernel shell skips serial input (ring3 shell owns the serial line)
-pub static RING3_FOREGROUND: AtomicBool = AtomicBool::new(false);
+/// Set to 1 when ring 3 shell owns the serial line.
+/// Kernel shell's process_key checks this and skips reading when set.
+/// Ring 3's serial_read_buf uses it to spin-wait instead of returning -1.
+pub static mut RING3_ACTIVE: u32 = 0;
 
 pub unsafe fn inb(port: u16) -> u8 {
     let val: u8;
@@ -260,12 +261,24 @@ pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
         return total as isize;
     }
 
-    // If ring buffer empty and ring3 owns serial, spin-wait for IRQ to fill it
-    let r3 = crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed);
-    if r3 {
-        // Spin up to ~50ms. Timer IRQ fires at 100Hz = every 10ms.
-        // Each iteration: check ring buffer, check UART, pause.
-        for _ in 0..100000 {
+    // If ring buffer empty, try UART poll with SHORT timeout (5 iterations)
+    for _ in 0..5 {
+        unsafe {
+            if serial_has_byte() {
+                let b = serial_read_byte();
+                *buf.add(total) = b;
+                total += 1;
+                early_print(core::str::from_utf8(&[b]).unwrap_or(""));
+                break;
+            } else {
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    // When ring 3 owns serial, spin-wait for IRQ to deliver data
+    if unsafe { core::ptr::read_volatile(&crate::kernel::io::RING3_ACTIVE) != 0 } {
+        for _ in 0..200_000 {
             unsafe {
                 while RX_HEAD != RX_TAIL && total < count {
                     let b = RX_BUF[RX_TAIL];
@@ -277,7 +290,6 @@ pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
             if total > 0 {
                 return total as isize;
             }
-            // Also try UART
             unsafe {
                 if serial_has_byte() {
                     let b = serial_read_byte();
@@ -291,7 +303,7 @@ pub fn serial_read_buf(buf: *mut u8, count: usize) -> isize {
         return if total > 0 { total as isize } else { -1 };
     }
 
-    // Non-ring3 path: short poll (original behavior)
+    // Non-ring3 path: short poll
     for _ in 0..5 {
         unsafe {
             if serial_has_byte() {

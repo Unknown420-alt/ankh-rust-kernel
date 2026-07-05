@@ -195,15 +195,25 @@ pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
     kernel::io::early_print("\n[OK] Running!\n");
 
     // Register shell as task 0 so yield_now() can save/restore its context
+    // Use a static stack to avoid heap dependency
+    static SHELL_KSTACK: [u8; 0x4000] = [0u8; 0x4000];
     unsafe {
-        let shell_task_id = kernel::scheduler::SCHEDULER.spawn_kernel(0); // entry=0 (dummy, shell runs from main)
-        if let Some(id) = shell_task_id {
-            kernel::scheduler::SCHEDULER.current_task = id;
-            // Mark as running since shell is already executing
-            if let Some(task) = kernel::scheduler::SCHEDULER.get_task_mut(id) {
-                task.state = kernel::scheduler::TaskState::Running;
-            }
-        }
+        let kstack_top = SHELL_KSTACK.as_ptr() as usize + 0x4000;
+        let ctx = kernel::scheduler::TaskContext::new(0, kstack_top);
+        let shell_task = kernel::scheduler::Task {
+            id: 0,
+            state: kernel::scheduler::TaskState::Running,
+            context: ctx,
+            kernel_stack: kstack_top,
+            user_stack: 0,
+            priority: 1,
+            is_kernel: true,
+            pid: 0,
+            cr3: 0,
+        };
+        kernel::scheduler::SCHEDULER.spawn_with_id(0, shell_task);
+        kernel::scheduler::SCHEDULER.current_task = 0;
+
         // Spawn background network poller as task 1
         let net_entry = kernel::net::netpoll_background_task as *const () as usize;
         kernel::scheduler::SCHEDULER.spawn_kernel(net_entry);

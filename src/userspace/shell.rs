@@ -177,25 +177,20 @@ pub mod shell {
         }
 
         fn process_key(&mut self) {
-            // When ring3 shell owns serial, discard all ring buffer data
+            // When ring 3 shell owns serial, skip all serial input
+            if unsafe { core::ptr::read_volatile(&crate::kernel::io::RING3_ACTIVE) != 0 } {
+                return;
+            }
+            // Drain serial ring buffer (filled by COM1 IRQ4 handler)
             while unsafe {
                 crate::kernel::io::RX_HEAD != crate::kernel::io::RX_TAIL
             } {
-                if crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed) {
-                    unsafe {
-                        crate::kernel::io::RX_TAIL = (crate::kernel::io::RX_TAIL + 1) % 256;
-                    }
-                    return;
-                }
                 let byte = unsafe {
                     let b = crate::kernel::io::RX_BUF[crate::kernel::io::RX_TAIL];
                     crate::kernel::io::RX_TAIL = (crate::kernel::io::RX_TAIL + 1) % 256;
                     b
                 };
                 self.process_byte(byte);
-            }
-            if crate::kernel::io::RING3_FOREGROUND.load(core::sync::atomic::Ordering::Relaxed) {
-                return;
             }
             while crate::kernel::io::serial_has_byte() {
                 let byte = crate::kernel::io::serial_read_byte();
@@ -495,7 +490,7 @@ pub mod shell {
                     self.cmd_forktest();
                 },
                 "ring3" => {
-                    crate::kernel::io::early_print("R3: calling ring3_shell_entry\n");
+                    self.println("Launching ring 3 shell...");
                     crate::userspace::ring3::ring3_shell_entry();
                 },
                 "version" | "ver" => self.cmd_version(),

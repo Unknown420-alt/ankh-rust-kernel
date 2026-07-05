@@ -1,15 +1,12 @@
 //! Ring-3 (user mode) launcher
 //!
 //! Spawns a kernel task that enters ring 3 and runs the interactive shell.
-//! The timer IRQ preempts the ring 3 task so the kernel shell stays responsive.
+//! The timer IRQ preempts ring 3 and switches back to the kernel shell.
 
 use crate::kernel::io::early_print;
 
 /// Assembled user shell binary from user_shell.S
 static SHELL_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/user_shell.bin"));
-
-/// Static kernel stack — avoids heap allocation
-static mut RING3_KSTACK: [u8; 0x4000] = [0u8; 0x4000];
 
 /// Ring 3 task entry — copies shell blob and enters user mode
 pub fn ring3_task_entry() {
@@ -31,15 +28,17 @@ pub fn ring3_task_entry() {
             SHELL_BLOB.as_ptr(), 0x390000 as *mut u8, blob_len,
         );
         early_print("[RING3] Shell blob at 0x390000\n");
-        crate::kernel::io::RING3_FOREGROUND.store(true, core::sync::atomic::Ordering::Relaxed);
-        unsafe { crate::kernel::io::RX_HEAD = crate::kernel::io::RX_TAIL; }
         crate::arch::context::enter_user_mode(0x390000, 0x3C0000, cr3);
     }
 }
 
-/// Spawn ring 3 task using a static kernel stack (no heap allocation)
+/// Static kernel stack for the ring 3 task
+static mut RING3_KSTACK: [u8; 0x4000] = [0u8; 0x4000];
+
+/// Spawn ring 3 task via the scheduler so timer preemption works
 pub fn ring3_shell_entry() {
     unsafe {
+        let kernel_cr3 = crate::arch::cpu::cr3() as usize;
         let kstack_top = RING3_KSTACK.as_ptr() as usize + 0x4000;
         let task_id = {
             let mut found = 0usize;
@@ -64,9 +63,9 @@ pub fn ring3_shell_entry() {
             priority: 1,
             is_kernel: true,
             pid: 0,
-            cr3: 0,
+            cr3: kernel_cr3,
         };
         crate::kernel::scheduler::SCHEDULER.spawn_with_id(task_id, task);
-        early_print("[RING3] Task spawned (static stack)\n");
+        early_print("[RING3] Task spawned\n");
     }
 }
