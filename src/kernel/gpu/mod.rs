@@ -8,3 +8,4 @@ pub mod framebuffer;
 pub mod draw;
 pub mod dirty;
 pub mod display;
+pub mod double_buffer;
