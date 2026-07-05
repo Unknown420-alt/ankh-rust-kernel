@@ -46,33 +46,32 @@ pub struct TaskContext {
 }
 
 impl TaskContext {
-    /// Create a new task context with the initial register frame that context_switch expects.
+    /// Create a new task context matching context_switch's push/pop layout.
     ///
-    /// context_switch pushes rbp,rax,rbx,rcx,rdx,rdi,rsi,r8-r15 then `ret` pops rip.
-    /// On restore it pops r15..r8,rsi,rdi,rdx,rcx,rbx,rax,rbp then ret.
-    /// So the stack frame (low addr → high) is:
-    ///   [r15, r14, r13, r12, r11, r10, r9, r8, rsi, rdi, rdx, rcx, rbx, rax, rbp, rip]
+    /// context_switch PUSH order: rbp, rax, rbx, rcx, rdx, rdi, rsi, r8..r15
+    /// Stack (low→high): [rbp, rax, rbx, rcx, rdx, rdi, rsi, r8, r9, r10, r11, r12, r13, r14, r15, entry]
+    /// After 15 pops RSP points at entry; `ret` jumps there.
     pub fn new(rip: usize, stack_top: usize) -> Self {
         let frame_size = 16 * core::mem::size_of::<usize>(); // 128 bytes
         let rsp = stack_top - frame_size;
         unsafe {
             let frame = rsp as *mut usize;
-            // Pop order: r15, r14, ..., r8, rsi, rdi, rdx, rcx, rbx, rax, rbp, then ret
-            *frame.add(0)  = 0;        // r15
-            *frame.add(1)  = 0;        // r14
-            *frame.add(2)  = 0;        // r13
-            *frame.add(3)  = 0;        // r12
-            *frame.add(4)  = 0;        // r11
-            *frame.add(5)  = 0;        // r10
-            *frame.add(6)  = 0;        // r9
+            // Push order (low addr first): rbp, rax, rbx, rcx, rdx, rdi, rsi, r8..r15
+            *frame.add(0)  = 0;        // rbp
+            *frame.add(1)  = 0;        // rax
+            *frame.add(2)  = 0;        // rbx
+            *frame.add(3)  = 0;        // rcx
+            *frame.add(4)  = 0;        // rdx
+            *frame.add(5)  = 0;        // rdi
+            *frame.add(6)  = 0;        // rsi
             *frame.add(7)  = 0;        // r8
-            *frame.add(8)  = 0;        // rsi
-            *frame.add(9)  = 0;        // rdi
-            *frame.add(10) = 0;        // rdx
-            *frame.add(11) = 0;        // rcx
-            *frame.add(12) = 0;        // rbx
-            *frame.add(13) = 0;        // rax
-            *frame.add(14) = 0;        // rbp
+            *frame.add(8)  = 0;        // r9
+            *frame.add(9)  = 0;        // r10
+            *frame.add(10) = 0;        // r11
+            *frame.add(11) = 0;        // r12
+            *frame.add(12) = 0;        // r13
+            *frame.add(13) = 0;        // r14
+            *frame.add(14) = 0;        // r15
             *frame.add(15) = rip;      // return address (entry point)
         }
         TaskContext {
