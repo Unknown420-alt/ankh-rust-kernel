@@ -9,3 +9,4 @@ pub mod draw;
 pub mod dirty;
 pub mod display;
 pub mod double_buffer;
+pub mod compositor;
