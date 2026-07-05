@@ -939,6 +939,11 @@ pub fn do_fork() -> isize {
         //   112    | rsp      | user stack pointer
         //
         let parent_kstack = crate::kernel::scheduler::CURRENT_KSTACK;
+        // Guard: only call from ring 3 syscall context, not from kernel shell
+        if parent_kstack < 0x100000 {
+            crate::kernel::io::early_print("do_fork: not in syscall context (kstack=0)\n");
+            return -1; // EPERM
+        }
         let parent_frame = (parent_kstack - 120) as *const usize;
 
         let p_rbp  = *parent_frame.add(0);
@@ -958,11 +963,20 @@ pub fn do_fork() -> isize {
         let _p_ursp = *parent_frame.add(14);  // user RSP (unused here)
 
         // ── 5. Allocate child kernel stack ────────────────────────────
-        let child_kstack_base = crate::kernel::heap::kmalloc(0x4000) as usize;
-        if child_kstack_base == 0 {
-            return -11;
+        // Use static pool instead of kmalloc — heap is exhausted by AI features
+        static mut FORK_KSTACK_POOL: [[u8; 0x4000]; 4] = [[0u8; 0x4000]; 4];
+        static mut FORK_KSTACK_USED: [bool; 4] = [false, false, false, false];
+        let mut child_kstack_top = 0usize;
+        for i in 0..4 {
+            if !FORK_KSTACK_USED[i] {
+                FORK_KSTACK_USED[i] = true;
+                child_kstack_top = FORK_KSTACK_POOL[i].as_mut_ptr() as usize + 0x4000;
+                break;
+            }
         }
-        let child_kstack_top = child_kstack_base + 0x4000;
+        if child_kstack_top == 0 {
+            return -11; // all fork stacks in use
+        }
 
         // ── 6. Build a context_switch-compatible frame ────────────────
         //

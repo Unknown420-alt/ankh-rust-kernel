@@ -469,9 +469,18 @@ pub fn handle_page_fault(virt_addr: usize, error_code: u64) -> bool {
 
 /// Duplicate PML4 for fork. Copy all 512 PML4 entries.
 pub unsafe fn cow_duplicate_pml4(src_pml4: usize) -> Option<usize> {
-    let new_pml4 = crate::kernel::heap::kmalloc(4096);
+    static mut PML4_POOL: [[u8; 4096]; 4] = [[0u8; 4096]; 4];
+    static mut PML4_USED: [bool; 4] = [false, false, false, false];
+    let mut new_pml4 = core::ptr::null_mut::<u8>();
+    for i in 0..4 {
+        if !PML4_USED[i] {
+            PML4_USED[i] = true;
+            new_pml4 = PML4_POOL[i].as_mut_ptr();
+            break;
+        }
+    }
     if new_pml4.is_null() { return None; }
-    core::ptr::copy_nonoverlapping(src_pml4 as *const u8, new_pml4 as *mut u8, 4096);
+    core::ptr::copy_nonoverlapping(src_pml4 as *const u8, new_pml4, 4096);
     Some(new_pml4 as usize)
 }
 

@@ -176,7 +176,7 @@ pub mod shell {
             while self.running {
                 self.process_key();
                 self.netpoll_packets();
-                // Preemption check: yield to other tasks if timer says so
+                // Yield to other tasks if timer says so
                 if crate::userspace::syscall_shim::shim_check_preempt() {
                     crate::userspace::syscall_shim::shim_yield();
                 }
@@ -545,6 +545,28 @@ pub mod shell {
                                 }
                             }
                         }
+                    }
+                },
+                "pic" => {
+                    unsafe {
+                        let pic1 = crate::kernel::io::inb(0x21);
+                        let pic2 = crate::kernel::io::inb(0xA1);
+                        let efl: u64;
+                        core::arch::asm!("pushfq; pop {}", out(reg) efl);
+                        let if_set = (efl & 0x200) != 0;
+                        self.println("=== PIC + CPU STATE ===");
+                        self.print("PIC1 mask: 0x"); self.print_hex(pic1 as u64);
+                        self.print(" IRQ0="); self.print_dec((if pic1 & 1 == 0 { 1 } else { 0 }) as u64);
+                        self.print(" IRQ4="); self.print_dec((if pic1 & 0x10 == 0 { 1 } else { 0 }) as u64);
+                        self.println("");
+                        self.print("PIC2 mask: 0x"); self.print_hex(pic2 as u64);
+                        self.println("");
+                        self.print("EFLAGS.IF: "); self.print_dec(if_set as u64);
+                        self.println("");
+                        // Check PIT channel 0
+                        let pit_val = crate::kernel::io::inb(0x40);
+                        self.print("PIT ch0: 0x"); self.print_hex(pit_val as u64);
+                        self.println("");
                     }
                 },
                 "version" | "ver" => self.cmd_version(),

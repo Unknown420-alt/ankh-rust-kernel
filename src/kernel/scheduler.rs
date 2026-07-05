@@ -251,10 +251,10 @@ impl Scheduler {
             return;
         }
 
-        // Simple round-robin: move to next ready task
+        let start = self.current_task;
         let mut checked = 0;
         while checked < self.task_count {
-            self.current_task = (self.current_task + 1) % MAX_TASKS;
+            self.current_task = (self.current_task + 1) % self.task_count;
 
             if let Some(ref task) = self.tasks[self.current_task] {
                 if task.state == TaskState::Ready || task.state == TaskState::Running {
@@ -263,31 +263,29 @@ impl Scheduler {
             }
             checked += 1;
         }
+        // No runnable task found — keep current_task at start
+        self.current_task = start;
     }
 
     /// Yield to scheduler
     pub fn yield_now(&mut self) {
-        // Get raw pointer to current task context (before any self mutation)
         let old_ctx: *mut TaskContext;
         {
             let current = self.current_mut();
             if current.is_none() {
-                // Diagnostic: why did yield_now bail early?
-                unsafe {
-                    let slot = (0x502030 as *mut u64);
-                    *slot = 0xDEAD_BEEF_0001; // code 1: current is None
+                // Safety: reset current_task to 0 if somehow out of range
+                if self.current_task >= self.task_count {
+                    self.current_task = 0;
                 }
-                return;
+                if self.current_mut().is_none() { return; }
             }
-            let current = current.unwrap();
+            let current = self.current_mut().unwrap();
             current.state = TaskState::Ready;
             old_ctx = &mut current.context as *mut TaskContext;
         }
 
-        // Schedule next task
         self.schedule();
 
-        // Get raw pointer to next task context and CR3
         let new_ctx: *const TaskContext;
         let new_cr3: usize;
         let new_kernel_stack: usize;
@@ -295,9 +293,12 @@ impl Scheduler {
         {
             let next = self.current_mut();
             if next.is_none() {
-                return;
+                if self.current_task >= self.task_count {
+                    self.current_task = 0;
+                }
+                if self.current_mut().is_none() { return; }
             }
-            let next = next.unwrap();
+            let next = self.current_mut().unwrap();
             next.state = TaskState::Running;
             new_ctx = &next.context as *const TaskContext;
             new_cr3 = next.cr3;
@@ -305,13 +306,10 @@ impl Scheduler {
             new_is_kernel = next.is_kernel;
         }
 
-        // Update TSS RSP0 so ring-3 interrupts land on the correct task stack
         unsafe {
             crate::arch::tss::update_rsp0(new_kernel_stack as u64);
             CURRENT_KSTACK = new_kernel_stack;
             CURRENT_IS_KERNEL = new_is_kernel;
-            // Diagnostic: confirm we're about to context_switch
-            core::ptr::write_volatile(0x502030 as *mut u64, 0xDEAD_BEEF_0002);
             context_switch(old_ctx, new_ctx, new_cr3);
         }
     }
