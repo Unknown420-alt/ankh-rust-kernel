@@ -12,6 +12,7 @@ pub mod disk;
 pub mod elf;
 pub mod fd_table;
 pub mod gpu_cmd;
+pub mod gpu;
 pub mod heap;
 pub mod intent;
 pub mod io;

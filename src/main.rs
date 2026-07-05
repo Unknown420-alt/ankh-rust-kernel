@@ -154,6 +154,10 @@ pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
     kernel::io::early_print("[VGA] Init...\n");
     arch::vga::init();
 
+    kernel::io::early_print("[DISPLAY] Init...\n");
+    kernel::gpu::display::init();
+    kernel::gpu::display::draw_test_pattern();
+
     kernel::io::early_print("[KBD] Init...\n");
     arch::keyboard::keyboard::init();
 

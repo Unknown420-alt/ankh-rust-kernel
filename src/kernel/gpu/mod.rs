@@ -1,0 +1,10 @@
+//! ANKH Graphics Module
+//!
+//! Software framebuffer renderer with color primitives, rectangle fill,
+//! alpha blending, dirty-rect tracking, and display initialization.
+
+pub mod color;
+pub mod framebuffer;
+pub mod draw;
+pub mod dirty;
+pub mod display;
