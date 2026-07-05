@@ -165,7 +165,7 @@ impl Task {
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
     pub current_task: usize,
-    task_count: usize,
+    pub task_count: usize,
 }
 
 /// Current task's kernel stack top (updated on every context switch).
@@ -272,6 +272,11 @@ impl Scheduler {
         {
             let current = self.current_mut();
             if current.is_none() {
+                // Diagnostic: why did yield_now bail early?
+                unsafe {
+                    let slot = (0x502030 as *mut u64);
+                    *slot = 0xDEAD_BEEF_0001; // code 1: current is None
+                }
                 return;
             }
             let current = current.unwrap();
@@ -305,6 +310,8 @@ impl Scheduler {
             crate::arch::tss::update_rsp0(new_kernel_stack as u64);
             CURRENT_KSTACK = new_kernel_stack;
             CURRENT_IS_KERNEL = new_is_kernel;
+            // Diagnostic: confirm we're about to context_switch
+            core::ptr::write_volatile(0x502030 as *mut u64, 0xDEAD_BEEF_0002);
             context_switch(old_ctx, new_ctx, new_cr3);
         }
     }

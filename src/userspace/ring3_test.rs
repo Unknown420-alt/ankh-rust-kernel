@@ -12,7 +12,7 @@
 ///   mov word [rax+4], 0x0F4F ; 66 C7 44 04 00 4F 0F   (O)
 ///   mov word [rax+6], 0x0F4B ; 66 C7 44 06 00 4B 0F   (K)
 ///   .loop: jmp .loop            ; EB FE
-pub const RING3_TEST_BLOB: [u8; 30] = [
+pub const RING3_TEST_BLOB: [u8; 34] = [
     0x48, 0xB8, 0x00, 0x00, 0xB8, 0x00, 0x00, 0x00, 0x00, // mov rax, 0xB8000
     0x66, 0xC7, 0x00, 0x52, 0x0F,                           // mov word [rax], 0x0F52 'R'
     0x66, 0xC7, 0x40, 0x02, 0x33, 0x0F,                     // mov word [rax+2], 0x0F33 '3'

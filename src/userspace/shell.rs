@@ -106,6 +106,24 @@ pub mod shell {
             self.print("\n");
         }
 
+        fn print_dec(&self, mut val: u64) {
+            if val == 0 { self.print("0"); return; }
+            let mut buf = [0u8; 20];
+            let mut i = 20;
+            while val > 0 { i -= 1; buf[i] = b'0' + (val % 10) as u8; val /= 10; }
+            self.print(unsafe { core::str::from_utf8_unchecked(&buf[i..]) });
+        }
+
+        fn print_hex(&self, val: u64) {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            if val == 0 { self.print("0"); return; }
+            let mut buf = [0u8; 16];
+            let mut i = 16;
+            let mut v = val;
+            while v > 0 { i -= 1; buf[i] = HEX[(v & 0xF) as usize]; v >>= 4; }
+            self.print(unsafe { core::str::from_utf8_unchecked(&buf[i..]) });
+        }
+
         pub fn run(&mut self) {
             // Drain stale PS/2 keyboard scancodes from BIOS
             // but preserve UART ring buffer (may contain stdin commands)
@@ -492,6 +510,42 @@ pub mod shell {
                 "ring3" => {
                     self.println("Launching ring 3 shell...");
                     crate::userspace::ring3::ring3_shell_entry();
+                },
+                "sched" => {
+                    unsafe {
+                        let sc = *(0x502000 as *const u64);
+                        let lrsp = *(0x502008 as *const u64);
+                        let lrip = *(0x502010 as *const u64);
+                        let yd = *(0x502030 as *const u64);
+                        let task_count = crate::kernel::scheduler::SCHEDULER.task_count;
+                        let cur = crate::kernel::scheduler::SCHEDULER.current_task;
+                        self.println("=== SCHEDULER DIAG ===");
+                        self.print("switches="); self.print_dec(sc);
+                        self.print(" loaded_rsp=0x"); self.print_hex(lrsp);
+                        self.print(" ret_rip=0x"); self.print_hex(lrip);
+                        self.print(" yield_diag=0x"); self.print_hex(yd);
+                        self.print(" tasks="); self.print_dec(task_count as u64);
+                        self.print(" cur="); self.print_dec(cur as u64);
+                        self.println("");
+                        for i in 0..4 {
+                            match crate::kernel::scheduler::SCHEDULER.get_task(i) {
+                                Some(t) => {
+                                    self.print("  s"); self.print_dec(i as u64);
+                                    self.print(" cr3=0x"); self.print_hex(t.cr3 as u64);
+                                    match t.state {
+                                        crate::kernel::scheduler::TaskState::Running => self.println(" Run"),
+                                        crate::kernel::scheduler::TaskState::Ready => self.println(" Ready"),
+                                        crate::kernel::scheduler::TaskState::Blocked => self.println(" Block"),
+                                        crate::kernel::scheduler::TaskState::Terminated => self.println(" Dead"),
+                                    }
+                                },
+                                None => {
+                                    self.print("  s"); self.print_dec(i as u64);
+                                    self.println(" empty");
+                                }
+                            }
+                        }
+                    }
                 },
                 "version" | "ver" => self.cmd_version(),
                 "cpu" => self.cmd_cpu(),

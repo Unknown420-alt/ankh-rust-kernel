@@ -289,6 +289,9 @@ pub unsafe extern "C" fn context_switch(
         "add rax, {rsp_off}",
         "mov [rax], rsp",
 
+        // ── DIAGNOSTIC: increment switch counter ──
+        "inc qword ptr [{diag_switch_count}]",
+
         // Switch page tables
         "mov cr3, rdx",
 
@@ -296,6 +299,11 @@ pub unsafe extern "C" fn context_switch(
         "mov rax, rsi",
         "add rax, {rsp_off}",
         "mov rsp, [rax]",
+
+        // ── DIAGNOSTIC: record loaded RSP and peeked RIP ──
+        "mov qword ptr [{diag_loaded_rsp}], rsp",
+        "mov rax, [rsp + 120]",       // frame slot 15 = entry rip
+        "mov qword ptr [{diag_ret_rip}], rax",
 
         // Restore callee-saved registers
         "pop r15",
@@ -336,6 +344,9 @@ pub unsafe extern "C" fn context_switch(
         fpu_old = in(reg) ((old_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *mut u8,
         fpu_new = in(reg) ((new_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *const u8,
         is_user_flag = in(reg) &is_user as *const bool,
+        diag_switch_count = in(reg) 0x502000usize as *mut u64,
+        diag_loaded_rsp = in(reg) 0x502008usize as *mut u64,
+        diag_ret_rip = in(reg) 0x502010usize as *mut u64,
         options(noreturn)
     );
 }

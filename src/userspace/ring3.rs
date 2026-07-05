@@ -69,3 +69,4 @@ pub fn ring3_shell_entry() {
         early_print("[RING3] Task spawned\n");
     }
 }
+}
