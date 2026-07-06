@@ -1,9 +1,11 @@
-//! Shell App — interactive command shell with terminal widget rendering
+//! Shell App — desktop + terminal window + keyboard input
 //!
-//! Reads input from PS/2 keyboard and serial (COM1).
-//! Renders output to terminal widget (text buffer or framebuffer).
+//! In VGA graphics mode: renders desktop wallpaper, taskbar, window frame, terminal inside.
+//! In text mode: renders terminal to VGA text buffer (test compatible).
 
 use crate::kernel::gpu::terminal::TerminalWidget;
+use crate::kernel::gpu::color::Color;
+use crate::kernel::gpu::{desktop, display, font, theme, vesa};
 
 const CMD_BUF_SIZE: usize = 256;
 const CWD_SIZE: usize = 64;
@@ -29,13 +31,7 @@ impl ShellApp {
         let mut cwd = [0u8; CWD_SIZE];
         cwd[0] = b'/';
 
-        ShellApp {
-            terminal,
-            cmd_buf: [0u8; CMD_BUF_SIZE],
-            cmd_len: 0,
-            running: true,
-            cwd,
-        }
+        ShellApp { terminal, cmd_buf: [0u8; CMD_BUF_SIZE], cmd_len: 0, running: true, cwd }
     }
 
     fn cwd_str(&self) -> &str {
@@ -43,6 +39,16 @@ impl ShellApp {
         while len < CWD_SIZE && self.cwd[len] != 0 { len += 1; }
         unsafe { core::str::from_utf8_unchecked(&self.cwd[..len]) }
     }
+
+    fn cmd_push(&mut self, ch: u8) {
+        if self.cmd_len < CMD_BUF_SIZE { self.cmd_buf[self.cmd_len] = ch; self.cmd_len += 1; }
+    }
+
+    fn cmd_pop(&mut self) -> bool {
+        if self.cmd_len > 0 { self.cmd_len -= 1; true } else { false }
+    }
+
+    fn cmd_clear(&mut self) { self.cmd_len = 0; }
 
     fn prompt(&mut self) {
         let cwd = self.cwd_str();
@@ -52,34 +58,137 @@ impl ShellApp {
         serial_print("> ");
     }
 
+    /// Render one frame — graphics mode gets desktop + window, text mode gets terminal only.
     pub fn render(&mut self) {
-        self.terminal.render();
-    }
-
-    fn cmd_push(&mut self, ch: u8) {
-        if self.cmd_len < CMD_BUF_SIZE {
-            self.cmd_buf[self.cmd_len] = ch;
-            self.cmd_len += 1;
-        }
-    }
-
-    fn cmd_pop(&mut self) -> bool {
-        if self.cmd_len > 0 {
-            self.cmd_len -= 1;
-            true
+        if vesa::is_graphics() {
+            self.render_graphics();
         } else {
-            false
+            self.terminal.render();
         }
     }
 
-    fn cmd_clear(&mut self) {
-        self.cmd_len = 0;
+    fn render_graphics(&mut self) {
+        let fb_base = unsafe { display::FB_BASE };
+        let w = unsafe { display::FB_WIDTH };
+        let h = unsafe { display::FB_HEIGHT };
+        let stride = unsafe { display::FB_STRIDE };
+        let bpp = unsafe { display::FB_BPP };
+        if fb_base == 0 || w == 0 { return; }
+
+        // Draw desktop wallpaper + taskbar
+        desktop::render_desktop(fb_base, w, h, stride, bpp);
+
+        // Terminal window: centered, 640x400 area (80 cols x 25 rows x 8x16 font)
+        let win_w = 642u32; // +2 for borders
+        let win_h = 430u32; // 28 title + 400 content + 2 borders
+        let win_x = (w - win_w) / 2;
+        let win_y = 10u32;
+
+        // Draw window frame, get content area bounds
+        let (cx, cy, _cw, _ch) = desktop::draw_window_frame(
+            fb_base, stride, bpp, win_x, win_y, win_w, win_h, "Terminal", true);
+
+        // Draw taskbar tab
+        desktop::draw_taskbar_tab(fb_base, stride, bpp, w, h, "Terminal", true);
+
+        // Render terminal content into window by writing font glyphs directly
+        self.render_terminal_in_region(fb_base, cx, cy, stride, bpp);
+    }
+
+    /// Render terminal screen buffer as font glyphs into a framebuffer region.
+    fn render_terminal_in_region(&self, fb_base: usize, region_x: u32, region_y: u32, stride: u32, bpp: u32) {
+        // Fill terminal area with dark background
+        for dy in 0..400u32 {
+                for dx in 0..640u32 {
+                    let px = region_x + dx;
+                    let py = region_y + dy;
+                    let off = (py as usize * stride as usize + px as usize * bpp as usize) as usize;
+                    unsafe {
+                        core::ptr::write_volatile((fb_base + off) as *mut u8, theme::TERM_BG.b);
+                        core::ptr::write_volatile((fb_base + off + 1) as *mut u8, theme::TERM_BG.g);
+                        core::ptr::write_volatile((fb_base + off + 2) as *mut u8, theme::TERM_BG.r);
+                        if bpp >= 4 {
+                            core::ptr::write_volatile((fb_base + off + 3) as *mut u8, 0xFF);
+                        }
+                    }
+                }
+            }
+        }
+
+        for vis_row in 0..self.terminal.rows {
+            let buf_row = vis_row + self.terminal.scroll_offset;
+            for col in 0..self.terminal.cols {
+                let (ch, fg_attr, _bg_attr) = if buf_row < self.terminal.rows {
+                    self.terminal.screen[buf_row][col]
+                } else {
+                    (b' ', 0x07, 0x00)
+                };
+                if ch == b' ' && fg_attr == 0x07 { continue; }
+
+                let fg = match fg_attr & 0x0F {
+                    0x00 => Color::rgb(0, 0, 0),
+                    0x01 => Color::rgb(0, 0, 170),
+                    0x02 => Color::rgb(0, 170, 0),
+                    0x03 => Color::rgb(0, 170, 170),
+                    0x04 => Color::rgb(170, 0, 0),
+                    0x05 => Color::rgb(170, 0, 170),
+                    0x06 => Color::rgb(170, 85, 0),
+                    0x07 => theme::TERM_FG,
+                    0x08 => Color::rgb(85, 85, 85),
+                    0x09 => Color::rgb(85, 85, 255),
+                    0x0A => theme::TERM_PROMPT,
+                    0x0B => theme::TERM_HEADER,
+                    0x0C => theme::TERM_ERROR,
+                    0x0D => Color::rgb(255, 85, 255),
+                    0x0E => Color::rgb(255, 255, 85),
+                    0x0F => Color::rgb(255, 255, 255),
+                    _ => theme::TERM_FG,
+                };
+
+                let px = region_x + col as u32 * font::GLYPH_W;
+                let py = region_y + vis_row as u32 * font::GLYPH_H;
+                if py + font::GLYPH_H > region_y + 400 { continue; }
+
+                let glyph = &font::FONT_8X16[(ch as usize) & 127];
+                for row in 0..font::GLYPH_H {
+                    let bits = glyph[row as usize];
+                    for bit in 0..8u32 {
+                        if bits & (0x80 >> bit) != 0 {
+                            let ppx = px + bit;
+                            let ppy = py + row;
+                            let off = (ppy as usize * stride as usize + ppx as usize * bpp as usize) as usize;
+                            unsafe {
+                                core::ptr::write_volatile((fb_base + off) as *mut u8, fg.b);
+                                core::ptr::write_volatile((fb_base + off + 1) as *mut u8, fg.g);
+                                core::ptr::write_volatile((fb_base + off + 2) as *mut u8, fg.r);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cursor block
+        let cy = self.terminal.cursor_row as u32;
+        let cx = self.terminal.cursor_col as u32;
+        let cur_px = region_x + cx * font::GLYPH_W;
+        let cur_py = region_y + cy * font::GLYPH_H;
+        for dy in 0..font::GLYPH_H {
+            let ppy = cur_py + dy;
+            for dx in 0..font::GLYPH_W {
+                let ppx = cur_px + dx;
+                let off = (ppy as usize * stride as usize + ppx as usize * bpp as usize) as usize;
+                unsafe {
+                    core::ptr::write_volatile((fb_base + off) as *mut u8, theme::TERM_CURSOR.b);
+                    core::ptr::write_volatile((fb_base + off + 1) as *mut u8, theme::TERM_CURSOR.g);
+                    core::ptr::write_volatile((fb_base + off + 2) as *mut u8, theme::TERM_CURSOR.r);
+                }
+            }
+        }
     }
 
     fn execute(&mut self) {
-        let cmd = unsafe {
-            core::str::from_utf8_unchecked(&self.cmd_buf[..self.cmd_len])
-        };
+        let cmd = unsafe { core::str::from_utf8_unchecked(&self.cmd_buf[..self.cmd_len]) };
         let cmd = cmd.trim();
         if cmd.is_empty() { return; }
 
@@ -87,17 +196,19 @@ impl ShellApp {
             "help" => {
                 self.terminal.write_str("Commands:\n", 0x0B, 0x00);
                 self.terminal.write_str("  help     Show this help\n", 0x07, 0x00);
-                self.terminal.write_str("  edit     Text editor\n", 0x07, 0x00);
                 self.terminal.write_str("  cd       Change directory\n", 0x07, 0x00);
                 self.terminal.write_str("  pwd      Print working dir\n", 0x07, 0x00);
+                self.terminal.write_str("  ls       List files\n", 0x07, 0x00);
+                self.terminal.write_str("  cat      Show file contents\n", 0x07, 0x00);
+                self.terminal.write_str("  echo     Print text\n", 0x07, 0x00);
                 self.terminal.write_str("  clear    Clear screen\n", 0x07, 0x00);
                 self.terminal.write_str("  version  Kernel version\n", 0x07, 0x00);
                 self.terminal.write_str("  cpu      CPU info\n", 0x07, 0x00);
                 self.terminal.write_str("  mem      Memory info\n", 0x07, 0x00);
                 self.terminal.write_str("  ps       Process list\n", 0x07, 0x00);
-                self.terminal.write_str("  ls       List files\n", 0x07, 0x00);
                 self.terminal.write_str("  color    Color test\n", 0x07, 0x00);
-                serial_print("Commands: help cd pwd clear version cpu mem ps ls color echo neural\n");
+                self.terminal.write_str("  edit     Text editor\n", 0x07, 0x00);
+                serial_print("Commands: help edit cd pwd ls cat echo clear version cpu mem ps color neural\n");
             }
             "clear" => self.terminal.clear(),
             "pwd" => {
@@ -107,77 +218,42 @@ impl ShellApp {
                 serial_print("\n");
             }
             "cd" => {
-                // cd with no args goes to /
                 self.cwd[0] = b'/';
                 self.cwd[1] = 0;
             }
             _ if cmd.starts_with("cd ") => {
                 let path = cmd[3..].trim();
                 if path == "/" || path.is_empty() {
-                    self.cwd[0] = b'/';
-                    self.cwd[1] = 0;
+                    self.cwd[0] = b'/'; self.cwd[1] = 0;
                 } else if path == ".." {
-                    // Go up one level
                     let mut last_slash = 0;
-                    let cwd = self.cwd;
                     for i in 0..CWD_SIZE {
-                        if cwd[i] == 0 { break; }
-                        if cwd[i] == b'/' && i > 0 { last_slash = i; }
+                        if self.cwd[i] == 0 { break; }
+                        if self.cwd[i] == b'/' && i > 0 { last_slash = i; }
                     }
-                    if last_slash == 0 {
-                        self.cwd[1] = 0; // Stay at /
-                    } else {
-                        self.cwd[last_slash] = 0;
-                    }
+                    if last_slash == 0 { self.cwd[1] = 0; }
+                    else { self.cwd[last_slash] = 0; }
                 } else if path.starts_with('/') {
-                    // Absolute path
                     let len = path.len().min(CWD_SIZE - 1);
                     self.cwd[..len].copy_from_slice(path.as_bytes());
                     self.cwd[len] = 0;
                 } else {
-                    // Relative path: append to cwd
                     let mut cur_len = 0;
                     while cur_len < CWD_SIZE && self.cwd[cur_len] != 0 { cur_len += 1; }
+                    if cur_len > 1 { self.cwd[cur_len] = b'/'; cur_len += 1; }
                     let add = path.as_bytes();
-                    if cur_len > 1 {
-                        self.cwd[cur_len] = b'/';
-                        cur_len += 1;
-                    }
                     let room = CWD_SIZE - cur_len;
-                    let copy_len = add.len().min(room - 1);
-                    self.cwd[cur_len..cur_len + copy_len].copy_from_slice(&add[..copy_len]);
-                    self.cwd[cur_len + copy_len] = 0;
+                    let cl = add.len().min(room - 1);
+                    self.cwd[cur_len..cur_len + cl].copy_from_slice(&add[..cl]);
+                    self.cwd[cur_len + cl] = 0;
                 }
-                serial_print("cd ");
-                serial_print(self.cwd_str());
-                serial_print("\n");
-            }
-            "version" => {
-                self.terminal.write_str("ANKH OS v0.1.0 (Rust kernel, no_std)\n", 0x07, 0x00);
-                serial_print("ANKH OS v0.1.0 (Rust kernel)\n");
-            }
-            "cpu" => {
-                self.terminal.write_str("x86_64 QEMU TCG\n", 0x07, 0x00);
-                serial_print("x86_64 (QEMU)\n");
-            }
-            "mem" => {
-                self.terminal.write_str("Heap: ~64KB / 4MB\n", 0x07, 0x00);
-                serial_print("Heap: ~64KB / 4MB\n");
-            }
-            "ps" => {
-                self.terminal.write_str("PID  STATE   NAME\n", 0x0B, 0x00);
-                self.terminal.write_str("  0  RUNNING kernel\n", 0x07, 0x00);
-                self.terminal.write_str("  1  RUNNING netpoll\n", 0x07, 0x00);
-                serial_print("PID  STATE   NAME\n");
-                serial_print("  0  RUNNING kernel\n");
-                serial_print("  1  RUNNING netpoll\n");
+                serial_print("cd "); serial_print(self.cwd_str()); serial_print("\n");
             }
             "ls" => {
                 let mut cwd_buf = [0u8; CWD_SIZE];
                 let mut cwd_len = 0;
                 while cwd_len < CWD_SIZE && self.cwd[cwd_len] != 0 {
-                    cwd_buf[cwd_len] = self.cwd[cwd_len];
-                    cwd_len += 1;
+                    cwd_buf[cwd_len] = self.cwd[cwd_len]; cwd_len += 1;
                 }
                 let cwd_str = unsafe { core::str::from_utf8_unchecked(&cwd_buf[..cwd_len]) };
                 let mut count = 0usize;
@@ -191,49 +267,24 @@ impl ShellApp {
                     }
                     self.terminal.write_char(b' ', 0x07, 0x00);
                 });
-                if count == 0 {
-                    self.terminal.write_str("(empty)\n", 0x08, 0x00);
-                } else {
-                    self.terminal.write_char(b'\n', 0x07, 0x00);
-                }
-                serial_print(cwd_str);
-                serial_print("\n");
-            }
-            "color" => {
-                self.terminal.write_str("RED GRN BLU CYA\n", 0x0E, 0x00);
-                serial_print("RED GREEN BLUE CYAN MAGENTA YELLOW WHITE\n");
+                if count == 0 { self.terminal.write_str("(empty)\n", 0x08, 0x00); }
+                else { self.terminal.write_char(b'\n', 0x07, 0x00); }
             }
             _ if cmd.starts_with("cat ") => {
                 let filename = cmd[4..].trim();
-                // Build full path from cwd + filename
                 let mut path_buf = [0u8; 128];
                 let mut pi = 0;
-                for &b in self.cwd.iter() {
-                    if b == 0 { break; }
-                    if pi < 127 { path_buf[pi] = b; pi += 1; }
-                }
-                if pi > 1 {
-                    let last = path_buf[pi - 1];
-                    if last != b'/' {
-                        if pi < 127 { path_buf[pi] = b'/'; pi += 1; }
-                    }
-                }
-                for &b in filename.as_bytes() {
-                    if pi < 127 { path_buf[pi] = b; pi += 1; }
-                }
+                for &b in self.cwd.iter() { if b == 0 { break; } if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                if pi > 1 && path_buf[pi - 1] != b'/' { if pi < 127 { path_buf[pi] = b'/'; pi += 1; } }
+                for &b in filename.as_bytes() { if pi < 127 { path_buf[pi] = b; pi += 1; } }
                 path_buf[pi] = 0;
                 let path = unsafe { core::str::from_utf8_unchecked(&path_buf[..pi]) };
-
                 if let Some((start, end)) = crate::kernel::ramfs::read_file_by_name(path) {
                     if let Some(data) = crate::kernel::ramfs::get_file_data(start, end) {
                         for &byte in data {
-                            if byte == b'\n' || byte == b'\r' {
-                                self.terminal.write_char(b'\n', 0x07, 0x00);
-                            } else if byte >= 0x20 && byte < 0x7F {
-                                self.terminal.write_char(byte, 0x07, 0x00);
-                            } else {
-                                self.terminal.write_char(b'.', 0x08, 0x00);
-                            }
+                            if byte == b'\n' || byte == b'\r' { self.terminal.write_char(b'\n', 0x07, 0x00); }
+                            else if byte >= 0x20 && byte < 0x7F { self.terminal.write_char(byte, 0x07, 0x00); }
+                            else { self.terminal.write_char(b'.', 0x08, 0x00); }
                         }
                         self.terminal.write_char(b'\n', 0x07, 0x00);
                     }
@@ -242,21 +293,33 @@ impl ShellApp {
                     self.terminal.write_str(filename, 0x0C, 0x00);
                     self.terminal.write_str(": not found\n", 0x0C, 0x00);
                 }
-                serial_print(path);
-                serial_print("\n");
+                serial_print(path); serial_print("\n");
             }
-            _ if cmd.starts_with("echo ") => {
-                self.terminal.write_str(&cmd[5..], 0x07, 0x00);
-                self.terminal.write_char(b'\n', 0x07, 0x00);
-                serial_print(&cmd[5..]);
-                serial_print("\n");
+            "version" => {
+                self.terminal.write_str("ANKH OS v0.1.0 (Rust, no_std)\n", 0x07, 0x00);
+                serial_print("ANKH OS v0.1.0 (Rust kernel)\n");
+            }
+            "cpu" => { self.terminal.write_str("x86_64 QEMU TCG\n", 0x07, 0x00); serial_print("x86_64 (QEMU)\n"); }
+            "mem" => { self.terminal.write_str("Heap: ~64KB / 4MB\n", 0x07, 0x00); serial_print("Heap: ~64KB / 4MB\n"); }
+            "ps" => {
+                self.terminal.write_str("PID  STATE   NAME\n", 0x0B, 0x00);
+                self.terminal.write_str("  0  RUNNING kernel\n", 0x07, 0x00);
+                self.terminal.write_str("  1  RUNNING netpoll\n", 0x07, 0x00);
+                serial_print("PID  STATE   NAME\n  0  RUNNING kernel\n  1  RUNNING netpoll\n");
+            }
+            "color" => {
+                self.terminal.write_str("RED GRN BLU CYA\n", 0x0E, 0x00);
+                serial_print("RED GREEN BLUE CYAN MAGENTA YELLOW WHITE\n");
             }
             "neural" => {
                 self.terminal.write_str("Neural Memory Scheduler:\n", 0x0B, 0x00);
                 self.terminal.write_str("  Layers: 3\n", 0x07, 0x00);
-                serial_print("Neural Memory Scheduler:\n");
-                serial_print("  Layers: 3 (input 64, hidden 32, output 16)\n");
-                serial_print("  Training: 0 trajectories\n");
+                serial_print("Neural Memory Scheduler:\n  Layers: 3 (input 64, hidden 32, output 16)\n");
+            }
+            _ if cmd.starts_with("echo ") => {
+                self.terminal.write_str(&cmd[5..], 0x07, 0x00);
+                self.terminal.write_char(b'\n', 0x07, 0x00);
+                serial_print(&cmd[5..]); serial_print("\n");
             }
             _ => {
                 self.terminal.write_str("Unknown: ", 0x0C, 0x00);
@@ -275,45 +338,10 @@ impl ShellApp {
                 self.prompt();
                 false
             }
-            0x08 => {
-                if self.cmd_pop() {
-                    self.terminal.write_char(0x08, 0x07, 0x00);
-                }
-                false
-            }
-            0x03 => {
-                self.terminal.write_str("^C\n", 0x0C, 0x00);
-                self.cmd_clear();
-                self.prompt();
-                false
-            }
+            0x08 => { if self.cmd_pop() { self.terminal.write_char(0x08, 0x07, 0x00); } false }
+            0x03 => { self.terminal.write_str("^C\n", 0x0C, 0x00); self.cmd_clear(); self.prompt(); false }
             0x1B => true,
-            c if c >= 0x20 && c < 0x7F => {
-                self.cmd_push(c);
-                self.terminal.write_char(c, 0x0A, 0x00);
-                false
-            }
-            _ => false,
-        }
-    }
-            0x08 => {
-                if self.cmd_pop() {
-                    self.terminal.write_char(0x08, 0x07, 0x00);
-                }
-                false
-            }
-            0x03 => {
-                self.terminal.write_str("^C\n", 0x0C, 0x00);
-                self.cmd_clear();
-                self.terminal.write_str("/> ", 0x0A, 0x00);
-                false
-            }
-            0x1B => true,
-            c if c >= 0x20 && c < 0x7F => {
-                self.cmd_push(c);
-                self.terminal.write_char(c, 0x0A, 0x00);
-                false
-            }
+            c if c >= 0x20 && c < 0x7F => { self.cmd_push(c); self.terminal.write_char(c, 0x0A, 0x00); false }
             _ => false,
         }
     }
@@ -322,7 +350,6 @@ impl ShellApp {
         self.prompt();
         self.render();
         while self.running {
-            // Serial ring buffer
             while unsafe { crate::kernel::io::RX_HEAD != crate::kernel::io::RX_TAIL } {
                 let byte = unsafe {
                     let b = crate::kernel::io::RX_BUF[crate::kernel::io::RX_TAIL];
@@ -331,21 +358,14 @@ impl ShellApp {
                 };
                 if self.handle_key(byte) { self.running = false; }
             }
-            // Serial poll
             while crate::kernel::io::serial_has_byte() {
                 let byte = crate::kernel::io::serial_read_byte();
                 if self.handle_key(byte) { self.running = false; }
             }
-            // PS/2 keyboard
-            while unsafe {
-                crate::arch::keyboard::keyboard::KEY_HEAD != crate::arch::keyboard::keyboard::KEY_TAIL
-            } {
+            while unsafe { crate::arch::keyboard::keyboard::KEY_HEAD != crate::arch::keyboard::keyboard::KEY_TAIL } {
                 let scancode = unsafe {
-                    let s = crate::arch::keyboard::keyboard::KEYBOARD_BUF[
-                        crate::arch::keyboard::keyboard::KEY_HEAD
-                    ];
-                    crate::arch::keyboard::keyboard::KEY_HEAD =
-                        (crate::arch::keyboard::keyboard::KEY_HEAD + 1) % 256;
+                    let s = crate::arch::keyboard::keyboard::KEYBOARD_BUF[crate::arch::keyboard::keyboard::KEY_HEAD];
+                    crate::arch::keyboard::keyboard::KEY_HEAD = (crate::arch::keyboard::keyboard::KEY_HEAD + 1) % 256;
                     s
                 };
                 if let Some(ch) = crate::arch::keyboard::keyboard::to_ascii(scancode) {

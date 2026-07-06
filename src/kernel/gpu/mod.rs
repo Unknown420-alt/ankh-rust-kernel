@@ -17,3 +17,4 @@ pub mod terminal;
 pub mod shell_app;
 pub mod font;
 pub mod vesa;
+pub mod theme;
