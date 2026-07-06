@@ -234,6 +234,11 @@ impl RamFS {
         count
     }
 
+    /// Bytes of data currently used in the ramfs data region.
+    pub fn data_used(&self) -> usize {
+        self.data_used
+    }
+
     pub fn init_default_files(&mut self) {
         let _ = self.create_dir("bin");
         let _ = self.create_dir("etc");

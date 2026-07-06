@@ -51,10 +51,14 @@ impl ShellApp {
     fn cmd_clear(&mut self) { self.cmd_len = 0; }
 
     fn prompt(&mut self) {
-        let cwd = self.cwd_str();
-        self.terminal.write_str(cwd, 0x0A, 0x00);
-        self.terminal.write_str("> ", 0x0A, 0x00);
-        serial_print(cwd);
+        let mut buf = [0u8; CWD_SIZE];
+        let mut len = 0;
+        while len < CWD_SIZE && self.cwd[len] != 0 { buf[len] = self.cwd[len]; len += 1; }
+        buf[len] = b'>'; buf[len+1] = b' '; buf[len+2] = 0;
+        self.terminal.write_str(
+            unsafe { core::str::from_utf8_unchecked(&buf[..len+2]) }, 0x0A, 0x00);
+        // Serial echo
+        serial_print(unsafe { core::str::from_utf8_unchecked(&self.cwd[..len]) });
         serial_print("> ");
     }
 
@@ -113,7 +117,6 @@ impl ShellApp {
                     }
                 }
             }
-        }
 
         for vis_row in 0..self.terminal.rows {
             let buf_row = vis_row + self.terminal.scroll_offset;
@@ -195,27 +198,39 @@ impl ShellApp {
         match cmd {
             "help" => {
                 self.terminal.write_str("Commands:\n", 0x0B, 0x00);
-                self.terminal.write_str("  help     Show this help\n", 0x07, 0x00);
-                self.terminal.write_str("  cd       Change directory\n", 0x07, 0x00);
-                self.terminal.write_str("  pwd      Print working dir\n", 0x07, 0x00);
-                self.terminal.write_str("  ls       List files\n", 0x07, 0x00);
-                self.terminal.write_str("  cat      Show file contents\n", 0x07, 0x00);
-                self.terminal.write_str("  echo     Print text\n", 0x07, 0x00);
-                self.terminal.write_str("  clear    Clear screen\n", 0x07, 0x00);
-                self.terminal.write_str("  version  Kernel version\n", 0x07, 0x00);
-                self.terminal.write_str("  cpu      CPU info\n", 0x07, 0x00);
-                self.terminal.write_str("  mem      Memory info\n", 0x07, 0x00);
-                self.terminal.write_str("  ps       Process list\n", 0x07, 0x00);
-                self.terminal.write_str("  color    Color test\n", 0x07, 0x00);
-                self.terminal.write_str("  edit     Text editor\n", 0x07, 0x00);
-                serial_print("Commands: help edit cd pwd ls cat echo clear version cpu mem ps color neural\n");
+                self.terminal.write_str("  help      Show this help\n", 0x07, 0x00);
+                self.terminal.write_str("  cd        Change directory\n", 0x07, 0x00);
+                self.terminal.write_str("  pwd       Print working dir\n", 0x07, 0x00);
+                self.terminal.write_str("  ls        List files\n", 0x07, 0x00);
+                self.terminal.write_str("  cat       Show file contents\n", 0x07, 0x00);
+                self.terminal.write_str("  touch     Create empty file\n", 0x07, 0x00);
+                self.terminal.write_str("  mkdir     Create directory\n", 0x07, 0x00);
+                self.terminal.write_str("  rm        Remove file\n", 0x07, 0x00);
+                self.terminal.write_str("  echo      Print text\n", 0x07, 0x00);
+                self.terminal.write_str("  clear     Clear screen\n", 0x07, 0x00);
+                self.terminal.write_str("  version   Kernel version\n", 0x07, 0x00);
+                self.terminal.write_str("  uname     System info\n", 0x07, 0x00);
+                self.terminal.write_str("  uptime    System uptime\n", 0x07, 0x00);
+                self.terminal.write_str("  hostname  System hostname\n", 0x07, 0x00);
+                self.terminal.write_str("  whoami    Current user\n", 0x07, 0x00);
+                self.terminal.write_str("  cpu       CPU info\n", 0x07, 0x00);
+                self.terminal.write_str("  mem       Memory info\n", 0x07, 0x00);
+                self.terminal.write_str("  df        Disk usage\n", 0x07, 0x00);
+                self.terminal.write_str("  ps        Process list\n", 0x07, 0x00);
+                self.terminal.write_str("  color     Color test\n", 0x07, 0x00);
+                self.terminal.write_str("  neural    Neural memory\n", 0x07, 0x00);
+                self.terminal.write_str("  edit      Text editor\n", 0x07, 0x00);
+                serial_print("Commands: help cd pwd ls cat touch mkdir rm echo clear version uname uptime hostname whoami cpu mem df ps color neural edit\n");
             }
             "clear" => self.terminal.clear(),
             "pwd" => {
-                self.terminal.write_str(self.cwd_str(), 0x07, 0x00);
+                let mut buf = [0u8; CWD_SIZE];
+                let mut len = 0;
+                while len < CWD_SIZE && self.cwd[len] != 0 { buf[len] = self.cwd[len]; len += 1; }
+                let s = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
+                self.terminal.write_str(s, 0x07, 0x00);
                 self.terminal.write_char(b'\n', 0x07, 0x00);
-                serial_print(self.cwd_str());
-                serial_print("\n");
+                serial_print(s); serial_print("\n");
             }
             "cd" => {
                 self.cwd[0] = b'/';
@@ -294,6 +309,112 @@ impl ShellApp {
                     self.terminal.write_str(": not found\n", 0x0C, 0x00);
                 }
                 serial_print(path); serial_print("\n");
+            }
+            _ if cmd.starts_with("touch ") => {
+                let name = cmd[6..].trim();
+                let mut path_buf = [0u8; 128];
+                let mut pi = 0;
+                for &b in self.cwd.iter() { if b == 0 { break; } if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                if pi > 1 && path_buf[pi - 1] != b'/' { if pi < 127 { path_buf[pi] = b'/'; pi += 1; } }
+                for &b in name.as_bytes() { if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                path_buf[pi] = 0;
+                let path = unsafe { core::str::from_utf8_unchecked(&path_buf[..pi]) };
+                if crate::kernel::ramfs::create_file(path, b"").is_some() {
+                    self.terminal.write_str("Created: ", 0x0A, 0x00);
+                    self.terminal.write_str(name, 0x0A, 0x00);
+                    self.terminal.write_char(b'\n', 0x07, 0x00);
+                } else {
+                    self.terminal.write_str("touch: failed\n", 0x0C, 0x00);
+                }
+            }
+            _ if cmd.starts_with("mkdir ") => {
+                let name = cmd[6..].trim();
+                let mut path_buf = [0u8; 128];
+                let mut pi = 0;
+                for &b in self.cwd.iter() { if b == 0 { break; } if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                if pi > 1 && path_buf[pi - 1] != b'/' { if pi < 127 { path_buf[pi] = b'/'; pi += 1; } }
+                for &b in name.as_bytes() { if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                path_buf[pi] = 0;
+                let path = unsafe { core::str::from_utf8_unchecked(&path_buf[..pi]) };
+                if crate::kernel::ramfs::create_dir(path).is_some() {
+                    self.terminal.write_str("Created dir: ", 0x0A, 0x00);
+                    self.terminal.write_str(name, 0x0A, 0x00);
+                    self.terminal.write_char(b'\n', 0x07, 0x00);
+                } else {
+                    self.terminal.write_str("mkdir: failed\n", 0x0C, 0x00);
+                }
+            }
+            _ if cmd.starts_with("rm ") => {
+                let name = cmd[3..].trim();
+                let mut path_buf = [0u8; 128];
+                let mut pi = 0;
+                for &b in self.cwd.iter() { if b == 0 { break; } if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                if pi > 1 && path_buf[pi - 1] != b'/' { if pi < 127 { path_buf[pi] = b'/'; pi += 1; } }
+                for &b in name.as_bytes() { if pi < 127 { path_buf[pi] = b; pi += 1; } }
+                path_buf[pi] = 0;
+                let path = unsafe { core::str::from_utf8_unchecked(&path_buf[..pi]) };
+                if crate::kernel::ramfs::delete_file(path) {
+                    self.terminal.write_str("Removed: ", 0x0A, 0x00);
+                    self.terminal.write_str(name, 0x0A, 0x00);
+                    self.terminal.write_char(b'\n', 0x07, 0x00);
+                } else {
+                    self.terminal.write_str("rm: not found\n", 0x0C, 0x00);
+                }
+            }
+            "hostname" => {
+                self.terminal.write_str("ankh\n", 0x07, 0x00);
+                serial_print("ankh\n");
+            }
+            "whoami" => {
+                self.terminal.write_str("root\n", 0x07, 0x00);
+                serial_print("root\n");
+            }
+            "uname" => {
+                self.terminal.write_str("ANKH OS 0.1.0 x86_64 bare-metal\n", 0x07, 0x00);
+                serial_print("ANKH OS 0.1.0 x86_64 bare-metal\n");
+            }
+            "uptime" => {
+                let secs = crate::kernel::time::get_uptime_seconds();
+                let mins = secs / 60;
+                let hrs = mins / 60;
+                let m = mins % 60;
+                let s = secs % 60;
+                // Format uptime as HH:MM:SS
+                let mut buf = [0u8; 16];
+                let h1 = (hrs / 10) as u8 + b'0';
+                let h0 = (hrs % 10) as u8 + b'0';
+                let m1 = (m / 10) as u8 + b'0';
+                let m0 = (m % 10) as u8 + b'0';
+                let s1 = (s / 10) as u8 + b'0';
+                let s0 = (s % 10) as u8 + b'0';
+                buf[0] = h1; buf[1] = h0; buf[2] = b':';
+                buf[3] = m1; buf[4] = m0; buf[5] = b':';
+                buf[6] = s1; buf[7] = s0;
+                let uptime_str = unsafe { core::str::from_utf8_unchecked(&buf[..8]) };
+                self.terminal.write_str("up ", 0x07, 0x00);
+                self.terminal.write_str(uptime_str, 0x0A, 0x00);
+                self.terminal.write_char(b'\n', 0x07, 0x00);
+                serial_print("up "); serial_print(uptime_str); serial_print("\n");
+            }
+            "df" => {
+                let used = unsafe { crate::kernel::ramfs::RAMFS_INSTANCE.data_used() };
+                let total = crate::kernel::ramfs::RAMFS_MAX_DATA;
+                let pct = used * 100 / total;
+                self.terminal.write_str("Filesystem  Size  Used  Use%\n", 0x0B, 0x00);
+                self.terminal.write_str("ramfs       512K  ", 0x07, 0x00);
+                // Print used KB
+                let uk = used / 1024;
+                if uk >= 100 { self.terminal.write_char(b'0' + (uk / 100) as u8, 0x07, 0x00); }
+                if uk >= 10 { self.terminal.write_char(b'0' + ((uk / 10) % 10) as u8, 0x07, 0x00); }
+                self.terminal.write_char(b'0' + (uk % 10) as u8, 0x07, 0x00);
+                self.terminal.write_str("K   ", 0x07, 0x00);
+                // Print percentage
+                let p1 = (pct / 10) as u8;
+                let p0 = (pct % 10) as u8;
+                self.terminal.write_char(b'0' + p1, 0x07, 0x00);
+                self.terminal.write_char(b'0' + p0, 0x07, 0x00);
+                self.terminal.write_str("%\n", 0x07, 0x00);
+                serial_print("ramfs 512K\n");
             }
             "version" => {
                 self.terminal.write_str("ANKH OS v0.1.0 (Rust, no_std)\n", 0x07, 0x00);
