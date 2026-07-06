@@ -173,8 +173,31 @@ impl ShellApp {
                 serial_print("  1  RUNNING netpoll\n");
             }
             "ls" => {
-                self.terminal.write_str("welcome.txt  note.txt  bin/\n", 0x07, 0x00);
-                serial_print("welcome.txt  note.txt  bin/\n");
+                let mut cwd_buf = [0u8; CWD_SIZE];
+                let mut cwd_len = 0;
+                while cwd_len < CWD_SIZE && self.cwd[cwd_len] != 0 {
+                    cwd_buf[cwd_len] = self.cwd[cwd_len];
+                    cwd_len += 1;
+                }
+                let cwd_str = unsafe { core::str::from_utf8_unchecked(&cwd_buf[..cwd_len]) };
+                let mut count = 0usize;
+                crate::kernel::ramfs::for_each_file_in_dir(cwd_str, |name, is_dir| {
+                    count += 1;
+                    if is_dir {
+                        self.terminal.write_str(name, 0x0B, 0x00);
+                        self.terminal.write_char(b'/', 0x0B, 0x00);
+                    } else {
+                        self.terminal.write_str(name, 0x07, 0x00);
+                    }
+                    self.terminal.write_char(b' ', 0x07, 0x00);
+                });
+                if count == 0 {
+                    self.terminal.write_str("(empty)\n", 0x08, 0x00);
+                } else {
+                    self.terminal.write_char(b'\n', 0x07, 0x00);
+                }
+                serial_print(cwd_str);
+                serial_print("\n");
             }
             "color" => {
                 self.terminal.write_str("RED GRN BLU CYA\n", 0x0E, 0x00);
