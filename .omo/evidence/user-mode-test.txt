@@ -1,0 +1,55 @@
+# ANKH Kernel - User Mode Test Program Evidence
+
+## Created Files
+- user_test.elf - Minimal x86_64 ELF binary for testing user mode
+- user_test.asm - Assembly source for the user program
+
+## ELF File Details
+- Magic: 0x7F 'E' 'L' 'F' (valid ELF64)
+- Entry point: 0x400040
+- Type: ET_EXEC (2)
+- One PT_LOAD segment with code + message
+
+## RAMFS Integration
+- File added to RAMFS at: bin/user_test
+- Embedded using include_bytes!("../../user_test.elf")
+- Location: src/kernel/ramfs.rs lines 177-179
+
+## Shell Commands
+- "exec <file>" - Execute a program (calls do_execve)
+- "run <file>" - Same as exec
+
+## Testing Status
+- Kernel compiles: ✅ YES
+- User ELF created: ✅ YES  
+- RAMFS integration: ✅ YES
+- QEMU test: ❌ NOT AVAILABLE (no QEMU on Windows)
+
+## Code Verification
+1. entry.S has user segments at 0x1B (user code) and 0x23 (user data)
+2. enter_user_mode() exists in context.rs
+3. switch_to_user() exists in scheduler.rs
+4. do_execve() in syscall.rs loads ELF and transitions to user mode
+
+## Next Steps
+- Need QEMU or similar to verify actual user mode execution
+- Need to test boot output in serial
+
+## Task Status
+- Task 4 (ring 3 transition): ✅ Code exists - GDT has user segments
+- Task 5 (user program): ✅ COMPLETED - user_test.elf created, added to RAMFS  
+- Task 6 (hook to shell): ✅ COMPLETED - shell already has exec/run commands
+
+## Current State
+The kernel code is ready for testing:
+- User program embedded in RAMFS at bin/user_test
+- Shell exec/run commands call do_execve()
+- do_execve() loads ELF and calls enter_user_mode()
+
+## Blocked By
+No QEMU available on Windows to test actual execution
+
+## Verification
+- strings target/.../ankh shows "Hello from user mode!" - ✅ ELF embedded  
+- strings shows "bin/user_test" - ✅ path correct
+- Kernel size: 729KB (includes user program)

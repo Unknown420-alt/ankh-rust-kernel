@@ -53,12 +53,9 @@ pub mod lapic {
     pub fn init() {
         unsafe {
             // Disable APIC — let 8259 PIC handle all IRQs
-            // The IOAPIC takes over when APIC is enabled, but we never
-            // configure the IOAPIC to forward IRQ0→vector 0x20, so PIT
-            // interrupts are lost. Disabling the APIC restores PIC behavior.
-            write(LAPIC_SVR, 0x000);  // Clear bit 8 (APIC disable)
+            write(LAPIC_SVR, 0x000);
 
-            // Mask all LVT entries as safety measure
+            // Mask all LVT entries
             write(LAPIC_LVT_ERROR, 0x10000 | (1 << 16));
             write(LAPIC_LVT_PERF, 0x10000 | (1 << 16));
             write(LAPIC_LVT_THERMAL, 0x10000 | (1 << 16));
@@ -91,7 +88,20 @@ pub mod ioapic {
     }
 
     pub fn init() {
-        let _version = get_version();
+        // Configure IOAPIC redirect: IRQ0 → vector 0x20 (same as APIC timer)
+        // and mask all other entries
+        unsafe {
+            // IRQ0 redirect: vector=0x20, not masked
+            write(IOAPIC_REDIR_BASE, 0x20);        // low: vector=0x20
+            write(IOAPIC_REDIR_BASE + 1, 0);       // high: dest=0
+
+            // Mask all other IRQs (1-23)
+            for i in 1..24u32 {
+                let reg = IOAPIC_REDIR_BASE as u32 + 2 * i;
+                let low = read(reg as usize);
+                write(reg as usize, low | (1 << 16));
+            }
+        }
     }
 }
 

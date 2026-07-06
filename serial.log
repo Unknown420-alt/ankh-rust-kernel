@@ -6,3 +6,203 @@ Press Ctrl-B to configure iPXE (PCI 00:03.0)...
 
 
 Booting from Hard Disk...
+Boot failed: could not read the boot disk
+
+Booting from Floppy...
+Boot failed: could not read the boot disk
+
+Booting from DVD/CD...
+[H[J[1;1H[?25l[m[H[J[1;1H[2;30HGNU GRUB  version 2.12
+
+[m[4;2H+----------------------------------------------------------------------------+[5;2H|[5;79H|[6;2H|[6;79H|[7;2H|[7;79H|[8;2H|[8;79H|[9;2H|[9;79H|[10;2H|[10;79H|[11;2H|[11;79H|[12;2H|[12;79H|[13;2H|[13;79H|[14;2H|[14;79H|[15;2H|[15;79H|[16;2H|[16;79H|[17;2H+----------------------------------------------------------------------------+[m[18;2H[19;2H[m     Use the ^ and v keys to select which entry is highlighted.          
+      Press enter to boot the selected OS, `e' to edit the commands       
+      before booting or `c' for a command-line.                           [5;80H [7m[5;3H*ANKH Kernel                                                                [m[5;78H[m[m[6;3H                                                                            [m[6;78H[m[m[7;3H                                                                            [m[7;78H[m[m[8;3H                                                                            [m[8;78H[m[m[9;3H                                                                            [m[9;78H[m[m[10;3H                                                                            [m[10;78H[m[m[11;3H                                                                            [m[11;78H[m[m[12;3H                                                                            [m[12;78H[m[m[13;3H                                                                            [m[13;78H[m[m[14;3H                                                                            [m[14;78H[m[m[15;3H                                                                            [m[15;78H[m[m[16;3H                                                                            [m[16;78H[m[16;80H [5;78H[01;01H[2J[02;30HGNU GRUB  version 2.12[04;02H┌────────────────────────────────────────────────────────────────────────────┐[05;02H│[05;79H│[06;02H│[06;79H│[07;02H│[07;79H│[08;02H│[08;79H│[09;02H│[09;79H│[10;02H│[10;79H│[11;02H│[11;79H│[12;02H│[12;79H│[13;02H│[13;79H│[14;02H│[14;79H│[15;02H│[15;79H│[16;02H│[16;79H│[17;02H│[17;79H│[18;02H└────────────────────────────────────────────────────────────────────────────┘[20;02H     Use the ↑ and ↓ keys to select which entry is highlighted.          
+      Press enter to boot the selected OS, `e' to edit the commands       
+      before booting or `c' for a command-line.                           [05;80H [05;03H[0;30;47m*ANKH Kernel                                                                [06;03H[0m                                                                            [07;03H                                                                            [08;03H                                                                            [09;03H                                                                            [10;03H                                                                            [11;03H                                                                            [12;03H                                                                            [13;03H                                                                            [14;03H                                               [14;49H[14;50H                             [15;03H                                                                            [16;03H                                                                            [17;03H                                                                     [17;71H[17;72H       [17;80H 
+
+
+
+
+
+   The highlighted entry will be executed automatically in 5s.                [22;1H   The highlighted entry will be executed automatically in 5s.                 [5;78H [05;78H
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   The highlighted entry will be executed automatically in 4s.                [22;1H   The highlighted entry will be executed automatically in 4s.                 [5;78H [05;78H
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   The highlighted entry will be executed automatically in 3s.                [22;1H   The highlighted entry will be executed automatically in 3s.                 [5;78H [05;78H
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   The highlighted entry will be executed automatically in 2s.      [23;68H[23;69H          [22;1H   The highlighted entry will be executed automatically in 2s.                 [5;78H [05;78H
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   The highlighted entry will be executed automatically in 1s.                [22;1H   The highlighted entry will be executed automatically in 1s.                 [5;78H [05;78H
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   The highlighted entry will be executed automatically in 0s.                [22;1H   The highlighted entry will be executed automatically in 0s.                 [5;78H [01;01H[2J[?25h[H[J[1;1H[H[J[1;1H[2JABCDEFG64K[BOOT] Starting Ankh kernel...
+
+ANKH Kernel v0.1.0
+[BOOT] Starting...
+Boot: no multiboot info (PVH boot or null)
+Boot: IDT...
+[OK] IDT initialized with ISR handlers
+Boot: PIC...
+Boot: PIT...
+Boot: Enable IRQ0 (timer)...
+Boot: Enable IRQ1 (keyboard)...
+Boot: Enable interrupts...
+[OK] Boot complete
+[TIME] Init...
+[OK] Time initialized
+[KERNEL] Init...
+[OK] ANKH Kernel v0.1.0
+    AI-Native Capability-Secure Microkernel
+[HEAP] Init...
+[OK] Heap initialized
+[MEMTIERS] Init...
+[CAP] Init...
+[OK] Capability system initialized
+[VFS] Init...
+[OK] VFS initialized
+[RAMFS] Init...
+[OK] RAMFS initialized
+[ELF] Init...
+[OK] ELF loader initialized
+[NET] Init...
+[NET] Loopback: 127.0.0.1
+[OK] Network stack initialized
+[IPC] Init...
+[PROC] Init...
+[OK] Process management initialized
+[TSS] Init...
+[TSS] Loading GDT...
+[TSS] GDT loaded
+[TSS] Installing TSS...
+[OK] TSS initialized with IST
+[SYSCALL] Init...
+[OK] syscall instruction initialized
+[CPU] TSC APIC SSE
+[PAGING] Setup...
+[APIC] Init...
+[APIC] Initializing...
+[SMP] BSP LAPIC ID: 0
+[OK] APIC/SMP initialized
+[VGA] Init...
+[KBD] Init...
+[DISK] Init...
+
+[OK] Running!
+ANKH Shell v0.1.0
+Type 'help' for commands
+
+ANKH OS Commands:
+  help     - Show this help
+  ls       - List files
+  cd <dir> - Change directory
+  pwd      - Print working directory
+  mkdir    - Create directory
+  touch    - Create file
+  cat <file> - Display file
+  exec <file> - Execute program
+  run <file>  - Execute program
+  date     - Show current date/time
+  clear    - Clear screen
+  echo     - Echo text
+  version  - Show OS version
+  cpu      - Show CPU info
+  mem      - Show memory info
+  uptime   - Show system uptime
+  exit     - Exit shell
+  reboot   - Reboot system
+  halt     - Halt system
+  ps       - List processes
+  kill <pid> - Kill a process
+  cmd1 | cmd2 - Pipe output of cmd1 to cmd2
+/ $ ANKH OS v0.1.0
+Rust Microkernel
+/ $ bin/ etc/ home/ root/ tmp/ var/ dev/ proc/ welcome.txt etc/hostname bin/sh bin/user_test 
+/ $ /
+/ $ / $ ANKH
+/ $ CPU Features: TSC APIC SSE 
+/ $ Memory: 256MB (simulated)
+/ $ System uptime: 0 seconds
+/ $ Uptime: 0 seconds
+/ $ PID  STATE    NAME
+1    RUNNING  init
+/ $ bin/ etc/ home/ root/ tmp/ var/ dev/ proc/ welcome.txt etc/hostname bin/sh bin/user_test 
+/ $ / $ 

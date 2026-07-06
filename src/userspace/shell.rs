@@ -554,16 +554,17 @@ pub mod shell {
                         let efl: u64;
                         core::arch::asm!("pushfq; pop {}", out(reg) efl);
                         let if_set = (efl & 0x200) != 0;
+                        let ticks = *(0x503000 as *const u64);
                         self.println("=== PIC + CPU STATE ===");
                         self.print("PIC1 mask: 0x"); self.print_hex(pic1 as u64);
                         self.print(" IRQ0="); self.print_dec((if pic1 & 1 == 0 { 1 } else { 0 }) as u64);
-                        self.print(" IRQ4="); self.print_dec((if pic1 & 0x10 == 0 { 1 } else { 0 }) as u64);
                         self.println("");
                         self.print("PIC2 mask: 0x"); self.print_hex(pic2 as u64);
                         self.println("");
                         self.print("EFLAGS.IF: "); self.print_dec(if_set as u64);
                         self.println("");
-                        // Check PIT channel 0
+                        self.print("Timer ticks: "); self.print_dec(ticks);
+                        self.println("");
                         let pit_val = crate::kernel::io::inb(0x40);
                         self.print("PIT ch0: 0x"); self.print_hex(pit_val as u64);
                         self.println("");

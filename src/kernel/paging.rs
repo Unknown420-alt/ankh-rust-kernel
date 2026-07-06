@@ -487,3 +487,29 @@ pub unsafe fn cow_duplicate_pml4(src_pml4: usize) -> Option<usize> {
 pub unsafe fn cow_handle_fault(_fault_addr: usize, _pml4: usize) -> bool {
     false
 }
+
+/// Map IOAPIC (0xFEC00000) and LAPIC (0xFEE00000) MMIO as 2MB identity pages.
+pub fn map_ioapic_mmio() {
+    unsafe {
+        let cr3 = crate::arch::cpu::cr3() as usize;
+        let pdpt_e = core::ptr::read((cr3 as *const u64).add(0));
+        let pdpt = (pdpt_e & 0x000FFFFFFFFFF000) as *mut u64;
+        let pdpt_entry = core::ptr::read(pdpt.add(3));
+        if pdpt_entry & 1 == 0 { return; }
+        let pd = (pdpt_entry & 0x000FFFFFFFFFF000) as *mut u64;
+
+        // Map IOAPIC at 0xFEC00000 (2MB identity page)
+        let ioapic_idx = (0xFEC00000usize >> 21) & 0x1FF;
+        let ioapic_entry = 0xFEC00000u64 | (1 << 7) | (1 << 1) | 1;
+        core::ptr::write(pd.add(ioapic_idx), ioapic_entry);
+
+        // Map LAPIC at 0xFEE00000 (2MB identity page)
+        let lapic_idx = (0xFEE00000usize >> 21) & 0x1FF;
+        let lapic_entry = 0xFEE00000u64 | (1 << 7) | (1 << 1) | 1;
+        core::ptr::write(pd.add(lapic_idx), lapic_entry);
+
+        // Invalidate TLB for both regions
+        core::arch::asm!("invlpg [{}]", in(reg) 0xFEC00000usize);
+        core::arch::asm!("invlpg [{}]", in(reg) 0xFEE00000usize);
+    }
+}

@@ -14,3 +14,4 @@ pub mod window;
 pub mod widget;
 pub mod desktop;
 pub mod terminal;
+pub mod shell_app;

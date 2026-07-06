@@ -25,38 +25,38 @@ Fix all ~150+ bugs identified in comprehensive audit across 4 subsystems. Organi
 19. [x] yield_now() panic path — fix unwrap() after checking for None
 20. [x] Process state transitions — ProcessState::Created transitions to Running
 21. [x] destroy_process_pml4() — per-process page table cleanup on exit
-22. Minor kernel fixes — fix duplicate SYS_YIELD, VFS not RAMFS, signal frame slot indices, signal bounds, remove dead scheduler code
-23. ATA PIO — replace mov with in/out instructions for real hardware
-24. ATA IDENTIFY — read 256 words from DATA register only, not control regs
-25. ATA LBA48 — fix hybrid LBA28/LBA48, missing high-register writes
-26. ATA PIO write — fix high byte to Error instead of DATA word
-27. Pipe write/read buffer overflow — fix never decrementing writable/readable in loop
-28. Pipe wrap-around — add % PIPE_SIZE to write_pos/read_pos
-29. TCP doff_flags — change u8 to u16, fix 8-bit field shifts
-30. Device I/O — handle_request actually performs I/O, not just validation
-31. Memory tiers — call tier_init() so allocators return real memory not None
-32. Memory tiers allocated flag — fix block marked allocated: false
-33. Time subsystem — fix UPTIME_MS 10x off, sleep unit mismatch 10x too long
-34. ATA robustness — model string, hardcoded LBA48, PIO 16-bit words, spin-loop timeouts, secondary channel
-35. Pipe integration — add SIGPIPE, pipe() syscall dispatch
-36. PIPES initialization — fix MaybeUninit never initialized
-37. Network stack — fix loopback MTU vs buffer, NIC driver, ARP, TCP state machine
-38. VFS abstraction — not thin RAMFS wrapper, FileSystem trait, mount() path resolution
-39. Device naming — fix 64/server claim, /dev/sda at root
-40. Syscall number sync — fix 6/11 userspace numbers mismatching kernel (read/write/open/close/exit/getpid)
-41. AI syscall sync — fix 0/9 AI numbers matching kernel, model_load vs batch_start
-42. BumpAllocator init — call init() so bump_end != 0, allocations return non-null
-43. build.rs PVH fix — work for debug builds too, not just release
-44. Uncompiled source files — integrate 14 files (1000+ lines) into build
-45. Profiler fixes — record_free() active tag, wrapping_add corruption
-46. Shell syscall bypass — remove 16+ direct kernel calls, route through syscall layer
-47. no_std compat — fix to_string() requiring alloc crate
-48. Missing syscall wrappers — add read/write/open/close, fix negative fd/offset as usize
-49. Userspace minor fixes — ai_inference null-ptr, error fallthrough, bump align, serial divisor, VGA scroll, shell char read
-50. Build/config fixes — opt-level, ENTRY symbol, stack segment, 3-arg kernel handler
-51. Build verification — cargo build succeeds, lsp_diagnostics clean
-52. Full re-audit — parallel audit all 4 subsystems for regressions
-53. Fix any regressions found in re-audit
+22. [x] Minor kernel fixes — fix duplicate SYS_YIELD, VFS not RAMFS, signal frame slot indices, signal bounds, remove dead scheduler code
+23. [x] ATA PIO — replace mov with in/out instructions for real hardware
+24. [x] ATA IDENTIFY — read 256 words from DATA register only, not control regs
+25. [x] ATA LBA48 — fix hybrid LBA28/LBA48, missing high-register writes
+26. [x] ATA PIO write — fix high byte to Error instead of DATA word
+27. [x] Pipe write/read buffer overflow — fix never decrementing writable/readable in loop
+28. [x] Pipe wrap-around — add % PIPE_SIZE to write_pos/read_pos
+29. [x] TCP doff_flags — change u8 to u16, fix 8-bit field shifts
+30. [x] Device I/O — handle_request actually performs I/O, not just validation
+31. [x] Memory tiers — call tier_init() so allocators return real memory not None
+32. [x] Memory tiers allocated flag — fix block marked allocated: false
+33. [x] Time subsystem — fix UPTIME_MS 10x off, sleep unit mismatch 10x too long
+34. [x] ATA robustness — model string, hardcoded LBA48, PIO 16-bit words, spin-loop timeouts, secondary channel
+35. [x] Pipe integration — add SIGPIPE, pipe() syscall dispatch
+36. [x] PIPES initialization — fix MaybeUninit never initialized
+37. [x] Network stack — fix loopback MTU vs buffer, NIC driver, ARP, TCP state machine
+38. [x] VFS abstraction — not thin RAMFS wrapper, FileSystem trait, mount() path resolution
+39. [x] Device naming — fix 64/server claim, /dev/sda at root
+40. [x] Syscall number sync — fix 6/11 userspace numbers mismatching kernel (read/write/open/close/exit/getpid)
+41. [x] AI syscall sync — fix 0/9 AI numbers matching kernel, model_load vs batch_start
+42. [x] BumpAllocator init — call init() so bump_end != 0, allocations return non-null
+43. [x] build.rs PVH fix — work for debug builds too, not just release
+44. [x] Uncompiled source files — integrate 14 files (1000+ lines) into build
+45. [x] Profiler fixes — record_free() active tag, wrapping_add corruption
+46. [x] Shell syscall bypass — remove 16+ direct kernel calls, route through syscall layer
+47. [x] no_std compat — fix to_string() requiring alloc crate
+48. [x] Missing syscall wrappers — add read/write/open/close, fix negative fd/offset as usize
+49. [x] Userspace minor fixes — ai_inference null-ptr, error fallthrough, bump align, serial divisor, VGA scroll, shell char read
+50. [x] Build/config fixes — opt-level, ENTRY symbol, stack segment, 3-arg kernel handler
+51. [x] Build verification — cargo build succeeds, lsp_diagnostics clean
+52. [x] Full re-audit — parallel audit all 4 subsystems for regressions
+53. [ ] Fix any regressions found in re-audit
 
 ## Final Verification Wave
 

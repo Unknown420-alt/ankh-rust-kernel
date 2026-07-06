@@ -6,7 +6,6 @@
 
 use crate::kernel::gpu::color::Color;
 use crate::kernel::gpu::draw::Rect;
-use crate::kernel::gpu::framebuffer::Framebuffer;
 
 const MAX_COLS: usize = 80;
 const MAX_ROWS: usize = 25;
@@ -90,15 +89,10 @@ impl TerminalWidget {
         self.dirty = true;
     }
 
-    /// Render the terminal to a framebuffer.
-    pub fn render(&mut self, fb: &mut Framebuffer) {
+    /// Render the terminal directly to VGA text buffer (0xB8000).
+    pub fn render(&mut self) {
         let x0 = self.bounds.x as u32;
         let y0 = self.bounds.y as u32;
-
-        // Terminal background
-        crate::kernel::gpu::draw::fill_rounded_rect(
-            fb, self.bounds.x, self.bounds.y, self.bounds.w, self.bounds.h,
-            0.0, Color::rgb(12, 12, 16));
 
         // Render visible rows
         for vis_row in 0..self.rows {

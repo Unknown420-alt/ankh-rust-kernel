@@ -1,0 +1,1 @@
+& "C:\Program Files\QEMU\qemu-system-x86_64.exe" -kernel D:\kerneltest1\ankh.bin -m 128 -nographic -no-reboot -display none -accel tcg -netdev user,id=net0,hostfwd=tcp::7000-:7 -device virtio-net-pci,netdev=net0,disable-legacy=off,disable-modern=on -serial stdio -monitor none

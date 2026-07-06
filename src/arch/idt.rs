@@ -175,27 +175,23 @@ pub extern "C" fn isr_dispatch(frame: *mut InterruptFrame, vector: u64) {
                 TIMER_TICKS += 1;
                 crate::kernel::time::increment_ticks();
 
-                // Always print for first 5 ticks to confirm timer fires
-                if TIMER_TICKS <= 5 {
-                    crate::kernel::io::early_print("[T]");
-                }
-
-                // Run neural memory scheduler inference every tick
-                if TIMER_TICKS % 50 == 0 {
-                    crate::kernel::neural_mem::neural_sched_tick();
-                }
-                // Run self-healing integrity checks every 500 ticks (5 sec)
-                if TIMER_TICKS % 500 == 0 {
-                    crate::kernel::self_heal::self_heal_tick();
-                }
+                // EOI to 8259 PIC
+                crate::arch::boot::pic::end_of_interrupt(0);
 
                 // Force context switch every 10 ticks (100ms)
-                // This preempts ring 3 tasks that never yield
                 if TIMER_TICKS % 10 == 0 {
                     crate::kernel::scheduler::SCHEDULER.yield_now();
                 }
 
+                // EOI to local APIC (must be done for APIC timer interrupts)
+                core::ptr::write_volatile(0xFEE000B0 as *mut u32, 0u32);
+                // Also EOI 8259 PIC (harmless if not source)
                 crate::arch::boot::pic::end_of_interrupt(0);
+
+                // Force context switch every 10 ticks (100ms)
+                if TIMER_TICKS % 10 == 0 {
+                    crate::kernel::scheduler::SCHEDULER.yield_now();
+                }
             }
         }
         0x21 => {

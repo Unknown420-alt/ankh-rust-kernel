@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/oh-my-opencode.schema.json",
+  "agents": {
+    "hephaestus": {
+      "model": "opencode/minimax-m2.5-free"
+    },
+    "oracle": {
+      "model": "opencode/qwen3.6-plus-free"
+    },
+    "librarian": {
+      "model": "opencode/minimax-m2.5-free"
+    },
+    "explore": {
+      "model": "opencode/big-pickle"
+    },
+    "multimodal-looker": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "prometheus": {
+      "model": "opencode/qwen3.6-plus-free"
+    },
+    "metis": {
+      "model": "opencode/qwen3.6-plus-free"
+    },
+    "momus": {
+      "model": "opencode/minimax-m2.5-free"
+    },
+    "atlas": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "sisyphus-junior": {
+      "model": "opencode/big-pickle"
+    },
+    "sisyphus": {
+      "model": "opencode/minimax-m2.5-free"
+    }
+  },
+  "categories": {
+    "visual-engineering": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "ultrabrain": {
+      "model": "opencode/qwen3.6-plus-free"
+    },
+    "deep": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "artistry": {
+      "model": "opencode/minimax-m2.5-free"
+    },
+    "quick": {
+      "model": "opencode/big-pickle"
+    },
+    "unspecified-low": {
+      "model": "opencode/big-pickle"
+    },
+    "unspecified-high": {
+      "model": "opencode/qwen3.6-plus-free"
+    },
+    "writing": {
+      "model": "opencode/minimax-m2.5-free"
+    }
+  }
+}

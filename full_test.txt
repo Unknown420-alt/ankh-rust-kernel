@@ -1,0 +1,25 @@
+help
+version
+ls
+pwd
+cd /etc
+pwd
+cd /
+cat welcome.txt
+cat etc/hostname
+echo HELLO ANKH KERNEL
+echo first test
+echo second test with numbers 12345
+date
+uptime
+cpu
+mem
+ps
+mkdir testdir
+ls
+touch testfile.txt
+ls
+ls /bin
+ls /dev
+clear
+reboot

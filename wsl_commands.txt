@@ -1,0 +1,4 @@
+help
+ls
+version
+ping 127.0.0.1

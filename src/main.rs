@@ -223,7 +223,7 @@ pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
         kernel::scheduler::SCHEDULER.spawn_kernel(net_entry);
     }
 
-    let mut shell = userspace::shell::shell::Shell::new();
+    let mut shell = kernel::gpu::shell_app::ShellApp::new();
     shell.run();
 
     loop {

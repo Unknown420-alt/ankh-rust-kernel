@@ -1,0 +1,12 @@
+echo hello world from ANKH
+ls
+mkdir mydir
+touch mydir/hello.txt
+ls mydir
+echo ANKH kernel works great > mydir/hello.txt
+cat mydir/hello.txt
+ls
+help
+version
+cpu
+mem

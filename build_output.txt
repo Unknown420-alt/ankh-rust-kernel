@@ -1,0 +1,1217 @@
+warning: unused manifest key: target.x86_64-unknown-none.rustflags
+warning: ankh@0.1.0: After build, run: python fix_pvh.py
+warning: ambiguous glob re-exports
+  --> src\arch\mod.rs:19:9
+   |
+19 | pub use idt::*;
+   |         ^^^^^^ the name `init` in the value namespace is first re-exported here
+20 | pub use paging::*;
+21 | pub use tss::*;
+   |         ------ but the name `init` in the value namespace is also re-exported here
+   |
+   = note: `#[warn(ambiguous_glob_reexports)]` on by default
+
+warning: unused doc comment
+   --> src\kernel\scheduler.rs:231:1
+    |
+231 |   /// External context switch function
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+232 | / extern "C" {
+233 | |     fn context_switch(old: *mut TaskContext, new: *const TaskContext);
+234 | |     fn switch_to_user(user_stack: usize, user_entry: usize);
+235 | | }
+    | |_- rustdoc does not generate documentation for extern blocks
+    |
+    = help: use `//` for a plain comment
+    = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `ET_NONE` should have an upper camel case name
+  --> src\kernel\elf.rs:21:5
+   |
+21 |     ET_NONE = 0,
+   |     ^^^^^^^ help: convert the identifier to upper camel case: `EtNone`
+   |
+   = note: `#[warn(non_camel_case_types)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variant `ET_REL` should have an upper camel case name
+  --> src\kernel\elf.rs:22:5
+   |
+22 |     ET_REL = 1,
+   |     ^^^^^^ help: convert the identifier to upper camel case: `EtRel`
+
+warning: variant `ET_EXEC` should have an upper camel case name
+  --> src\kernel\elf.rs:23:5
+   |
+23 |     ET_EXEC = 2,
+   |     ^^^^^^^ help: convert the identifier to upper camel case: `EtExec`
+
+warning: variant `ET_DYN` should have an upper camel case name
+  --> src\kernel\elf.rs:24:5
+   |
+24 |     ET_DYN = 3,
+   |     ^^^^^^ help: convert the identifier to upper camel case: `EtDyn`
+
+warning: variant `ET_CORE` should have an upper camel case name
+  --> src\kernel\elf.rs:25:5
+   |
+25 |     ET_CORE = 4,
+   |     ^^^^^^^ help: convert the identifier to upper camel case: `EtCore`
+
+warning: unused imports: `ProcessState` and `Process`
+ --> src\kernel\user.rs:3:30
+  |
+3 | use crate::kernel::process::{Process, ProcessState};
+  |                              ^^^^^^^  ^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::*`
+   --> src\kernel\net.rs:166:9
+    |
+166 |     use super::*;
+    |         ^^^^^^^^
+
+warning: unused import: `super::*`
+   --> src\kernel\net.rs:203:9
+    |
+203 |     use super::*;
+    |         ^^^^^^^^
+
+warning: unused import: `super::*`
+   --> src\kernel\net.rs:226:9
+    |
+226 |     use super::*;
+    |         ^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> src\kernel\syscall.rs:105:9
+    |
+105 |     let mut arr = [Option::<FileDescriptor>::None; MAX_OPEN_FILES];
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:77:5
+   |
+77 |     unsafe { crate::arch::isr::isr_timer() };
+   |     ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:80:5
+   |
+80 |     unsafe { crate::arch::isr::isr_keyboard() };
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:83:5
+   |
+83 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:88:5
+   |
+88 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:93:5
+   |
+93 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\arch\idt.rs:98:5
+   |
+98 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:103:5
+    |
+103 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:108:5
+    |
+108 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:113:5
+    |
+113 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:118:5
+    |
+118 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:123:5
+    |
+123 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:128:5
+    |
+128 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:133:5
+    |
+133 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:138:5
+    |
+138 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:143:5
+    |
+143 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:148:5
+    |
+148 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:154:5
+    |
+154 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:159:5
+    |
+159 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:164:5
+    |
+164 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:169:5
+    |
+169 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:174:5
+    |
+174 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:179:5
+    |
+179 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:184:5
+    |
+184 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:189:5
+    |
+189 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:194:5
+    |
+194 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:199:5
+    |
+199 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:204:5
+    |
+204 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:209:5
+    |
+209 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:214:5
+    |
+214 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\idt.rs:219:5
+    |
+219 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:139:5
+    |
+139 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:147:5
+    |
+147 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:155:5
+    |
+155 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:163:5
+    |
+163 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:170:5
+    |
+170 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:177:5
+    |
+177 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:185:5
+    |
+185 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:193:5
+    |
+193 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:201:5
+    |
+201 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:209:5
+    |
+209 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:217:5
+    |
+217 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:225:5
+    |
+225 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:233:5
+    |
+233 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:241:5
+    |
+241 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:249:5
+    |
+249 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:257:5
+    |
+257 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:264:5
+    |
+264 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:272:5
+    |
+272 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\arch\isr.rs:280:5
+    |
+280 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unused variable: `new_task`
+   --> src\kernel\scheduler.rs:238:18
+    |
+238 | pub fn switch_to(new_task: &Task) {
+    |                  ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_task`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> src\kernel\syscall.rs:343:5
+    |
+343 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unused variable: `current_pid`
+   --> src\kernel\syscall.rs:572:9
+    |
+572 |     let current_pid =
+    |         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_current_pid`
+
+warning: unused variable: `argv`
+   --> src\kernel\syscall.rs:588:35
+    |
+588 | pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u8) -> isize {
+    |                                   ^^^^ help: if this is intentional, prefix it with an underscore: `_argv`
+
+warning: unnecessary `unsafe` block
+   --> src\kernel\syscall.rs:688:5
+    |
+688 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unreachable pattern
+   --> src\kernel\syscall.rs:718:9
+    |
+716 |         SYS_CREAT => do_open(arg1 as *const u8, O_CREAT | O_WRONLY | O_TRUNC, arg2 as u32),
+    |         --------- matches all the relevant values
+717 |         SYS_MKDIR => do_mkdir(arg1 as *const u8, arg2 as u32),
+718 |         SYS_LSEEK => do_lseek(arg1, arg2 as i64, arg3 as u32),
+    |         ^^^^^^^^^ no value can reach this
+    |
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+   --> src\kernel\syscall.rs:719:9
+    |
+714 |         SYS_OPEN => do_open(arg1 as *const u8, arg2 as u32, arg3 as u32),
+    |         -------- matches all the relevant values
+...
+719 |         SYS_FSTAT => do_fstat(arg1, arg2 as *mut Stat),
+    |         ^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+   --> src\kernel\syscall.rs:720:9
+    |
+713 |         SYS_WRITE => do_write(arg1, arg2 as *const u8, arg3),
+    |         --------- matches all the relevant values
+...
+720 |         SYS_STAT => do_stat(arg1 as *const u8, arg2 as *mut Stat),
+    |         ^^^^^^^^ no value can reach this
+
+warning: unnecessary `unsafe` block
+   --> src\kernel\syscall.rs:742:13
+    |
+742 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unused variable: `name`
+  --> src\kernel\ramfs.rs:96:33
+   |
+96 |     fn add_dir_entry(&mut self, name: &str) {
+   |                                 ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unnecessary `unsafe` block
+   --> src\kernel\ramfs.rs:252:32
+    |
+248 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+252 |                     let name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+    |                                ^^^^^^ unnecessary `unsafe` block
+
+warning: value assigned to `total_size` is never read
+   --> src\kernel\elf.rs:127:30
+    |
+127 |         let mut total_size = 0usize;
+    |                              ^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `entry`
+   --> src\kernel\user.rs:117:31
+    |
+117 | pub fn setup_user_page_tables(entry: usize, stack_top: usize) -> usize {
+    |                               ^^^^^ help: if this is intentional, prefix it with an underscore: `_entry`
+
+warning: unused variable: `stack_top`
+   --> src\kernel\user.rs:117:45
+    |
+117 | pub fn setup_user_page_tables(entry: usize, stack_top: usize) -> usize {
+    |                                             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_stack_top`
+
+warning: unnecessary `unsafe` block
+   --> src\kernel\capability.rs:176:13
+    |
+176 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unused variable: `target_namespace`
+   --> src\kernel\capability.rs:359:49
+    |
+359 | pub fn revoke_delegated_capability(cap_id: u64, target_namespace: u32) -> bool {
+    |                                                 ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_target_namespace`
+
+warning: unused variable: `vaddr`
+   --> src\kernel\paging.rs:190:21
+    |
+190 |                 let vaddr = 0x400000 + i * 0x200000;
+    |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_vaddr`
+
+warning: constant `USER_STACK_SIZE` is never used
+  --> src\kernel\scheduler.rs:10:7
+   |
+10 | const USER_STACK_SIZE: usize = 0x2000;
+   |       ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `context_switch` is never used
+   --> src\kernel\scheduler.rs:233:8
+    |
+233 |     fn context_switch(old: *mut TaskContext, new: *const TaskContext);
+    |        ^^^^^^^^^^^^^^
+
+warning: function `switch_to_user` is never used
+   --> src\kernel\scheduler.rs:234:8
+    |
+234 |     fn switch_to_user(user_stack: usize, user_entry: usize);
+    |        ^^^^^^^^^^^^^^
+
+warning: constant `MAX_FILE_SIZE` is never used
+ --> src\kernel\vfs.rs:3:7
+  |
+3 | const MAX_FILE_SIZE: usize = 65536;
+  |       ^^^^^^^^^^^^^
+
+warning: constant `MAX_DIR_ENTRIES` is never used
+ --> src\kernel\vfs.rs:4:7
+  |
+4 | const MAX_DIR_ENTRIES: usize = 64;
+  |       ^^^^^^^^^^^^^^^
+
+warning: constant `MAX_FILES` is never used
+ --> src\kernel\vfs.rs:5:7
+  |
+5 | const MAX_FILES: usize = 256;
+  |       ^^^^^^^^^
+
+warning: field `dir_entries` is never read
+  --> src\kernel\ramfs.rs:15:5
+   |
+10 | pub struct RamFS {
+   |            ----- field in this struct
+...
+15 |     dir_entries: [&'static str; RAMFS_MAX_ENTRIES],
+   |     ^^^^^^^^^^^
+
+warning: method `read_ctrl` is never used
+  --> src\kernel\disk.rs:70:8
+   |
+49 | impl AtaChannel {
+   | --------------- method in this implementation
+...
+70 |     fn read_ctrl(&self, reg: u8) -> u8 {
+   |        ^^^^^^^^^
+
+warning: direct cast of function item into an integer
+   --> src\arch\context.rs:228:35
+    |
+228 |         let entry = syscall_entry as usize as u64;
+    |                                   ^^^^^^^^
+    |
+    = note: `#[warn(function_casts_as_integer)]` on by default
+help: first cast to a pointer `as *const ()`
+    |
+228 |         let entry = syscall_entry as *const () as usize as u64;
+    |                                   ++++++++++++
+
+warning: creating a shared reference to mutable static
+   --> src\arch\idt.rs:285:19
+    |
+285 |             base: (&IDT) as *const _ as u64,
+    |                   ^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+    = note: `#[warn(static_mut_refs)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+help: use `&raw const` instead to create a raw pointer
+    |
+285 |             base: (&raw const IDT) as *const _ as u64,
+    |                     +++++++++
+
+warning: creating a mutable reference to mutable static
+  --> src\arch\isr.rs:13:9
+   |
+13 |         crate::kernel::scheduler::SCHEDULER.yield_now();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+  --> src\arch\tss.rs:57:9
+   |
+57 |         TSS.set_rsp0(0xFFFF_FF00);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+  --> src\arch\vga.rs:89:9
+   |
+89 |         SCREEN.clear();
+   |         ^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+  --> src\arch\vga.rs:95:9
+   |
+95 |         SCREEN.write(s);
+   |         ^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\arch\vga.rs:103:9
+    |
+103 |         SCREEN.clear();
+    |         ^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\agent.rs:500:14
+    |
+500 |     unsafe { AGENT_TABLE.create(parent, priority, budget) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\agent.rs:505:14
+    |
+505 |     unsafe { AGENT_TABLE.destroy(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\agent.rs:510:14
+    |
+510 |     unsafe { AGENT_TABLE.get(id) }
+    |              ^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\agent.rs:515:14
+    |
+515 |     unsafe { AGENT_TABLE.get_mut(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\agent.rs:521:9
+    |
+521 |         AGENT_TABLE.tick();
+    |         ^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\model.rs:413:20
+    |
+413 |         let tick = crate::kernel::agent::AGENT_TABLE.tick_count();
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\model.rs:414:9
+    |
+414 |         MODEL_POOL.register(name, size, backend, tick)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\model.rs:420:14
+    |
+420 |     unsafe { MODEL_POOL.load(id) }
+    |              ^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\model.rs:425:14
+    |
+425 |     unsafe { MODEL_POOL.unload(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\model.rs:430:14
+    |
+430 |     unsafe { MODEL_POOL.get(id) }
+    |              ^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\model.rs:435:14
+    |
+435 |     unsafe { MODEL_POOL.remaining_memory() }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\model.rs:440:14
+    |
+440 |     unsafe { MODEL_POOL.evict_unreferenced() }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\stream.rs:337:20
+    |
+337 |         let tick = crate::kernel::agent::AGENT_TABLE.tick_count();
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:338:9
+    |
+338 |         STREAM_TABLE.create(source, sink, tick)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:344:14
+    |
+344 |     unsafe { STREAM_TABLE.destroy(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\stream.rs:349:14
+    |
+349 |     unsafe { STREAM_TABLE.get(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:354:14
+    |
+354 |     unsafe { STREAM_TABLE.get_mut(id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:360:31
+    |
+360 |         if let Some(stream) = STREAM_TABLE.get_mut(id) {
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:371:31
+    |
+371 |         if let Some(stream) = STREAM_TABLE.get_mut(id) {
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\stream.rs:382:31
+    |
+382 |         if let Some(stream) = STREAM_TABLE.get_mut(id) {
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\scheduler.rs:239:28
+    |
+239 |     let current = unsafe { SCHEDULER.current_mut() };
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\scheduler.rs:252:42
+    |
+252 |     if let Some(ref mut task) = unsafe { SCHEDULER.current_mut() } {
+    |                                          ^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:232:30
+    |
+232 |         if let Some(inode) = crate::kernel::vfs::VFS_INSTANCE.open(path_str) {
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:249:33
+    |
+249 |             if let Some(inum) = crate::kernel::vfs::VFS_INSTANCE.create(path_str, b"") {
+    |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:283:37
+    |
+283 |         if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(file.inode) {
+    |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:290:28
+    |
+290 |                 let data = crate::kernel::ramfs::RAMFS_INSTANCE.data.as_ptr();
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:573:18
+    |
+573 |         unsafe { crate::kernel::process::NEXT_PID.load(core::sync::atomic::Ordering::SeqCst) };
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:579:9
+    |
+579 |         crate::kernel::process::NEXT_PID.fetch_add(1, core::sync::atomic::Ordering::SeqCst)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\syscall.rs:610:32
+    |
+610 |                 let data_ptr = crate::kernel::ramfs::RAMFS_INSTANCE.data.as_ptr();
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\ramfs.rs:189:9
+    |
+189 |         RAMFS_INSTANCE.init_default_files();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\ramfs.rs:195:14
+    |
+195 |     unsafe { RAMFS_INSTANCE.create_file(name, content) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\ramfs.rs:199:14
+    |
+199 |     unsafe { RAMFS_INSTANCE.create_dir(name) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:203:14
+    |
+203 |     unsafe { RAMFS_INSTANCE.read_file(inode_num) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\ramfs.rs:207:14
+    |
+207 |     unsafe { RAMFS_INSTANCE.write_file(inode_num, content) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:211:14
+    |
+211 |     unsafe { RAMFS_INSTANCE.find_inode(name) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:217:30
+    |
+217 |         if let Some(inode) = RAMFS_INSTANCE.find_inode(name) {
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:231:20
+    |
+231 |         if start < RAMFS_INSTANCE.data.len() && end <= RAMFS_INSTANCE.data.len() && start < end {
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:231:56
+    |
+231 |         if start < RAMFS_INSTANCE.data.len() && end <= RAMFS_INSTANCE.data.len() && start < end {
+    |                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:240:14
+    |
+240 |     unsafe { RAMFS_INSTANCE.list_files() }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ramfs.rs:249:20
+    |
+249 |         for opt in &RAMFS_INSTANCE.inodes {
+    |                    ^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw const` instead to create a raw pointer
+    |
+249 |         for opt in &raw const RAMFS_INSTANCE.inodes {
+    |                     +++++++++
+
+warning: creating a shared reference to mutable static
+  --> src\kernel\process.rs:90:19
+   |
+90 |         let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\capability.rs:267:5
+    |
+267 |     KERNEL_CAP_TABLE.init(0, 0, 64);
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\capability.rs:335:45
+    |
+335 |         if let Some(ref mut kernel_table) = KERNEL_CAP_TABLE.capabilities.push(Some(delegated_cap))
+    |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\capability.rs:360:14
+    |
+360 |     unsafe { KERNEL_CAP_TABLE.revoke(cap_id) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+  --> src\kernel\ipc.rs:99:21
+   |
+99 |         let pipes = PIPES.assume_init_mut();
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ipc.rs:112:21
+    |
+112 |         let pipes = PIPES.assume_init_ref();
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\ipc.rs:124:21
+    |
+124 |         let pipes = PIPES.assume_init_ref();
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\net.rs:310:21
+    |
+310 |         early_print(LOOPBACK.ip.to_string());
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\net.rs:317:14
+    |
+317 |     unsafe { LOOPBACK.send(data) }
+    |              ^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\net.rs:321:14
+    |
+321 |     unsafe { LOOPBACK.recv(buffer) }
+    |              ^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\disk.rs:244:9
+    |
+244 |         PRIMARY_CHANNEL.init();
+    |         ^^^^^^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\disk.rs:248:45
+    |
+248 |             model_str[..40].copy_from_slice(&PRIMARY_CHANNEL.master.model);
+    |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw const` instead to create a raw pointer
+    |
+248 |             model_str[..40].copy_from_slice(&raw const PRIMARY_CHANNEL.master.model);
+    |                                              +++++++++
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\disk.rs:267:14
+    |
+267 |     unsafe { PRIMARY_CHANNEL.read_sector(drive != 0, lba, buffer) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a shared reference to mutable static
+   --> src\kernel\disk.rs:271:14
+    |
+271 |     unsafe { PRIMARY_CHANNEL.write_sector(drive != 0, lba, buffer) }
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ shared reference to mutable static
+    |
+    = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+
+warning: creating a mutable reference to mutable static
+  --> src\kernel\paging.rs:83:26
+   |
+83 |             for entry in &mut PML4.entries {
+   |                          ^^^^^^^^^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw mut` instead to create a raw pointer
+   |
+83 |             for entry in &raw mut PML4.entries {
+   |                           +++
+
+warning: creating a mutable reference to mutable static
+  --> src\kernel\paging.rs:86:13
+   |
+86 |             &mut PML4
+   |             ^^^^^^^^^ mutable reference to mutable static
+   |
+   = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw mut` instead to create a raw pointer
+   |
+86 |             &raw mut PML4
+   |              +++
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\paging.rs:106:18
+    |
+106 |         unsafe { &mut PDPT }
+    |                  ^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw mut` instead to create a raw pointer
+    |
+106 |         unsafe { &raw mut PDPT }
+    |                   +++
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\paging.rs:126:26
+    |
+126 |             for entry in &mut PD.entries {
+    |                          ^^^^^^^^^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw mut` instead to create a raw pointer
+    |
+126 |             for entry in &raw mut PD.entries {
+    |                           +++
+
+warning: creating a mutable reference to mutable static
+   --> src\kernel\paging.rs:129:13
+    |
+129 |             &mut PD
+    |             ^^^^^^^ mutable reference to mutable static
+    |
+    = note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw mut` instead to create a raw pointer
+    |
+129 |             &raw mut PD
+    |              +++
+
+warning: `ankh` (lib) generated 152 warnings (run `cargo fix --lib -p ankh` to apply 14 suggestions)
+   Compiling ankh v0.1.0 (E:\kerneltest1)
+warning: unused variable: `info`
+  --> src\main.rs:68:10
+   |
+68 | fn panic(info: &PanicInfo) -> ! {
+   |          ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+error: invalid operand for instruction
+  |
+note: instantiated into assembly here
+ --> <inline asm>:7:1
+  |
+7 | mov eax, rax
+  | ^
+
+warning: `ankh` (bin "ankh") generated 153 warnings (152 duplicates)
+warning: ankh@0.1.0: After build, run: python fix_pvh.py
+error: could not compile `ankh` (bin "ankh") due to 1 previous error; 153 warnings emitted
