@@ -11,3 +11,4 @@ pub mod display;
 pub mod double_buffer;
 pub mod compositor;
 pub mod window;
+pub mod widget;
