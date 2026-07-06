@@ -146,6 +146,44 @@ pub fn try_init_graphics() {
                 display::FB_INITIALIZED = true;
 
                 early_print("[VGA] Graphics mode ready\n");
+
+                // Draw test pattern to prove framebuffer works
+                let fb = fb_addr as *mut u8;
+                let w = x as usize;
+                let h = y as usize;
+                let stride_us = stride as usize;
+
+                for py in 0..h {
+                    for px in 0..w {
+                        let off = py * stride_us + px * 4;
+                        let r = (px * 255 / w) as u8;
+                        let g = (py * 255 / h) as u8;
+                        let b = 128u8;
+                        // BGRA format
+                        core::ptr::write_volatile(fb.add(off), b);
+                        core::ptr::write_volatile(fb.add(off + 1), g);
+                        core::ptr::write_volatile(fb.add(off + 2), r);
+                        core::ptr::write_volatile(fb.add(off + 3), 0xFF);
+                    }
+                }
+
+                // Draw text using bitmap font
+                use super::font::{draw_glyph, GLYPH_W, GLYPH_H};
+                let msg = b"ANKH OS VGA";
+                let text_x = (w - msg.len() * GLYPH_W as usize) / 2;
+                let text_y = h / 2 - GLYPH_H as usize / 2;
+                for (i, &ch) in msg.iter().enumerate() {
+                    draw_glyph(
+                        &mut super::framebuffer::Framebuffer::new(
+                            fb, x, y, stride,
+                            super::framebuffer::PixelFormat::Bgra8888),
+                        ch, (text_x + i * GLYPH_W as usize) as u32,
+                        text_y as u32,
+                        super::color::Color::WHITE,
+                        super::color::Color::rgb(0, 0, 80));
+                }
+
+                early_print("[VGA] Test pattern drawn\n");
                 return;
             }
         }

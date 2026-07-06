@@ -208,8 +208,8 @@ impl VirtualMemoryManager {
                 PteFlags::PRESENT | PteFlags::WRITABLE,
             ));
 
-            // Create 2MB huge pages for first 8MB (kernel)
-            for i in 0..4 {
+            // Create 2MB huge pages for first 64MB (covers kernel + alloc_phys_page at 32MB)
+            for i in 0..32 {
                 pd_ref.entry(i).write(PageTableEntry::new(
                     i * 0x200000,
                     PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
@@ -239,8 +239,10 @@ impl VirtualMemoryManager {
                 0xFEA00000,
                 PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
             ));
-            // Map 0xFE000000-0xFFE00000 (several 2MB pages for QEMU MMIO BARs)
-            for i in 0x1F0..0x1FFu32 {
+            // Map 0xFD000000-0xFFE00000 (VGA framebuffer + QEMU MMIO BARs)
+            // PD index 0x1E8 = 0xFD000000 (VGA framebuffer)
+            // PD index 0x1F0-0x1FE = 0xFE000000-0xFFE00000 (MMIO)
+            for i in 0x1E8..0x1FFu32 {
                 let phys = 0xC0000000usize + (i as usize) * 0x200000;
                 pd_ref.entry(i as usize).write(PageTableEntry::new(
                     phys,
