@@ -55,9 +55,8 @@ impl ShellApp {
         let mut len = 0;
         while len < CWD_SIZE && buf[len] != 0 { len += 1; }
         let cwd = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-        self.terminal.write_str("❯ ", 0x0D, 0x00);  // Pink symbol
         self.terminal.write_str(cwd, 0x09, 0x00);    // Blue path
-        self.terminal.write_char(b' ', 0x07, 0x00);
+        self.terminal.write_str("> ", 0x0D, 0x00);   // Magenta arrow
         serial_print(cwd);
         serial_print("> ");
     }
@@ -79,63 +78,46 @@ impl ShellApp {
         let b = unsafe { display::FB_BPP };
         if fb == 0 || w == 0 { return; }
 
-        // Draw static desktop ONCE (wallpaper + taskbar + window frame)
+        // Draw static desktop ONCE (dark bg + sparkles + branding + input box)
         if !self.desktop_drawn {
             desktop::render_desktop(fb, w, h, s, b);
-
-            let ww = 642u32;
-            let wh = 430u32;
-            self.win_x = (w - ww) / 2;
-            self.win_y = 10;
-
-            let (cx, cy, _, _) = desktop::draw_window_frame(
-                fb, s, b, self.win_x, self.win_y, ww, wh, "Terminal", true);
-            self.content_x = cx;
-            self.content_y = cy;
-
-            desktop::draw_taskbar_tab(fb, s, b, w, h, "Terminal", true);
             self.desktop_drawn = true;
         }
 
         // Only redraw terminal content when dirty
         if self.terminal.dirty {
-            self.render_terminal(fb, self.content_x, self.content_y, s, b);
+            // Terminal renders in a region below the input box
+            let term_y = h * 2 / 3 + 30;
+            let term_h = h - term_y - 10;
+            self.render_terminal(fb, 16, term_y, w - 32, term_h, s, b);
             self.terminal.dirty = false;
         }
     }
 
-    fn render_terminal(&self, fb: usize, rx: u32, ry: u32, stride: u32, bpp: u32) {
-        // Clear content area
-        for dy in 0..400u32 {
-            for dx in 0..640u32 {
-                let px = rx + dx;
-                let py = ry + dy;
-                let off = (py as usize * stride as usize + px as usize * bpp as usize) as usize;
-                unsafe {
-                    core::ptr::write_volatile((fb + off) as *mut u8, theme::TERM_BG.b);
-                    core::ptr::write_volatile((fb + off + 1) as *mut u8, theme::TERM_BG.g);
-                    core::ptr::write_volatile((fb + off + 2) as *mut u8, theme::TERM_BG.r);
-                    if bpp >= 4 { core::ptr::write_volatile((fb + off + 3) as *mut u8, 0xFF); }
-                }
-            }
-        }
+    fn render_terminal(&self, fb: usize, rx: u32, ry: u32, rw: u32, rh: u32, stride: u32, bpp: u32) {
+        // Clear terminal region
+        fill_rect(fb, stride, bpp, rx, ry, rw, rh, theme::BG);
 
-        // Draw characters
-        for row in 0..self.terminal.rows.min(25) {
+        let gw = font::GLYPH_W;
+        let gh = font::GLYPH_H;
+        let cols = (rw / gw) as usize;
+        let rows = (rh / gh) as usize;
+
+        for row in 0..rows.min(self.terminal.rows) {
             let buf_row = row + self.terminal.scroll_offset;
-            for col in 0..self.terminal.cols {
+            for col in 0..cols.min(self.terminal.cols) {
                 let (ch, fg_attr, _) = if buf_row < self.terminal.rows {
                     self.terminal.screen[buf_row][col]
                 } else { (b' ', 0x07, 0x00) };
                 if ch == b' ' && fg_attr == 0x07 { continue; }
 
                 let fg = vga_to_rgb(fg_attr);
-                let gx = rx + col as u32 * font::GLYPH_W;
-                let gy = ry + row as u32 * font::GLYPH_H;
-                if gy + font::GLYPH_H > ry + 400 { continue; }
+                let gx = rx + col as u32 * gw;
+                let gy = ry + row as u32 * gh;
+                if gy + gh > ry + rh { continue; }
 
                 let glyph = &font::FONT_8X16[(ch as usize) & 127];
-                for r in 0..font::GLYPH_H {
+                for r in 0..gh {
                     let bits = glyph[r as usize];
                     if bits == 0 { continue; }
                     for bit in 0..8u32 {
@@ -157,15 +139,17 @@ impl ShellApp {
         // Cursor
         let cy = self.terminal.cursor_row as u32;
         let cx = self.terminal.cursor_col as u32;
-        let cpx = rx + cx * font::GLYPH_W;
-        let cpy = ry + cy * font::GLYPH_H;
-        for dy in 0..font::GLYPH_H {
-            for dx in 0..font::GLYPH_W {
-                let off = ((cpy + dy) as usize * stride as usize + (cpx + dx) as usize * bpp as usize) as usize;
-                unsafe {
-                    core::ptr::write_volatile((fb + off) as *mut u8, theme::TERM_CURSOR.b);
-                    core::ptr::write_volatile((fb + off + 1) as *mut u8, theme::TERM_CURSOR.g);
-                    core::ptr::write_volatile((fb + off + 2) as *mut u8, theme::TERM_CURSOR.r);
+        if cy < rows as u32 && cx < cols as u32 {
+            let cpx = rx + cx * gw;
+            let cpy = ry + cy * gh;
+            for dy in 0..gh {
+                for dx in 0..gw {
+                    let off = ((cpy + dy) as usize * stride as usize + (cpx + dx) as usize * bpp as usize) as usize;
+                    unsafe {
+                        core::ptr::write_volatile((fb + off) as *mut u8, theme::TERM_CURSOR.b);
+                        core::ptr::write_volatile((fb + off + 1) as *mut u8, theme::TERM_CURSOR.g);
+                        core::ptr::write_volatile((fb + off + 2) as *mut u8, theme::TERM_CURSOR.r);
+                    }
                 }
             }
         }
@@ -405,22 +389,36 @@ impl ShellApp {
 
 fn vga_to_rgb(idx: u8) -> Color {
     match idx & 0x0F {
-        0x00 => theme::ANSI_BLACK,          // Black
-        0x01 => theme::ANSI_BLUE,           // Blue
-        0x02 => theme::ANSI_GREEN,          // Green
-        0x03 => theme::ANSI_CYAN,           // Cyan
-        0x04 => theme::ANSI_RED,            // Red
-        0x05 => theme::ANSI_MAGENTA,        // Magenta
-        0x06 => theme::ANSI_YELLOW,         // Yellow
-        0x07 => theme::ANSI_WHITE,          // White (normal)
-        0x08 => theme::ANSI_BRIGHT_BLACK,   // Bright Black (gray)
-        0x09 => theme::ANSI_BRIGHT_BLUE,    // Bright Blue
-        0x0A => theme::ANSI_BRIGHT_GREEN,   // Bright Green
-        0x0B => theme::ANSI_BRIGHT_CYAN,    // Bright Cyan
-        0x0C => theme::ANSI_BRIGHT_RED,     // Bright Red
-        0x0D => theme::ANSI_BRIGHT_MAGENTA, // Bright Magenta
-        0x0E => theme::ANSI_BRIGHT_YELLOW,  // Bright Yellow
-        0x0F => theme::ANSI_BRIGHT_WHITE,   // Bright White
+        0x00 => theme::ANSI_BLACK,
+        0x01 => theme::ANSI_BLUE,
+        0x02 => theme::ANSI_GREEN,
+        0x03 => theme::ANSI_CYAN,
+        0x04 => theme::ANSI_RED,
+        0x05 => theme::ANSI_MAGENTA,
+        0x06 => theme::ANSI_YELLOW,
+        0x07 => theme::ANSI_WHITE,
+        0x08 => theme::ANSI_BRIGHT_BLACK,
+        0x09 => theme::ANSI_BRIGHT_BLUE,
+        0x0A => theme::ANSI_BRIGHT_GREEN,
+        0x0B => theme::ANSI_BRIGHT_CYAN,
+        0x0C => theme::ANSI_BRIGHT_RED,
+        0x0D => theme::ANSI_BRIGHT_MAGENTA,
+        0x0E => theme::ANSI_BRIGHT_YELLOW,
+        0x0F => theme::ANSI_BRIGHT_WHITE,
         _ => theme::ANSI_WHITE,
+    }
+}
+
+fn fill_rect(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, w: u32, h: u32, c: Color) {
+    for dy in 0..h {
+        for dx in 0..w {
+            let off = ((y + dy) as usize * stride as usize + (x + dx) as usize * bpp as usize) as usize;
+            unsafe {
+                core::ptr::write_volatile((fb + off) as *mut u8, c.b);
+                core::ptr::write_volatile((fb + off + 1) as *mut u8, c.g);
+                core::ptr::write_volatile((fb + off + 2) as *mut u8, c.r);
+                if bpp >= 4 { core::ptr::write_volatile((fb + off + 3) as *mut u8, 0xFF); }
+            }
+        }
     }
 }

@@ -1,62 +1,64 @@
-//! Desktop — beautiful aurora gradient wallpaper, glass taskbar, modern window chrome
+//! Desktop — MiMo Code inspired minimalist launcher screen
 //!
-//! Catppuccin Mocha palette, macOS-inspired window chrome, soft shadows.
+//! Dark background, centered branding, sparkle stars, glass input box.
 
 use super::color::Color;
 use super::font;
 use super::theme;
 
-const TASKBAR_H: u32 = 40;
-
-/// Draw the complete desktop.
+/// Draw the complete desktop — dark launcher screen.
 pub fn render_desktop(fb: usize, w: u32, h: u32, stride: u32, bpp: u32) {
     if fb == 0 || w == 0 { return; }
-    let tb_y = h - TASKBAR_H;
 
-    // === WALLPAPER: smooth aurora gradient ===
-    for y in 0..tb_y {
-        let t = y as f32 / tb_y as f32;
-        // Multi-stop gradient: deep navy → purple → teal hint
-        let r = lerp_f(24, 36, t);
-        let g = lerp_f(24, 28, t);
-        let b = lerp_f(48, 42, t);
-        let row_color = Color::rgb(r, g, b);
-        for x in 0..w {
-            px(fb, stride, bpp, x, y, row_color);
-        }
+    // === SOLID DARK BACKGROUND ===
+    fill_rect(fb, stride, bpp, 0, 0, w, h, theme::BG);
+
+    // === SPARKLE STARS (scattered decorative dots) ===
+    draw_sparkle(fb, stride, bpp, w * 1 / 12, h * 1 / 8, false);
+    draw_sparkle(fb, stride, bpp, w * 11 / 12, h * 1 / 6, true);
+    draw_sparkle(fb, stride, bpp, w * 2 / 10, h * 3 / 4, true);
+    draw_sparkle(fb, stride, bpp, w * 8 / 10, h * 7 / 8, false);
+    draw_sparkle(fb, stride, bpp, w / 2, h * 1 / 12, false);
+    draw_sparkle(fb, stride, bpp, w * 1 / 8, h * 2 / 3, true);
+    draw_sparkle(fb, stride, bpp, w * 7 / 8, h * 2 / 5, false);
+    draw_sparkle(fb, stride, bpp, w * 3 / 10, h * 1 / 4, false);
+    draw_sparkle(fb, stride, bpp, w * 7 / 10, h * 3 / 5, true);
+    draw_sparkle(fb, stride, bpp, w * 1 / 5, h * 5 / 6, false);
+    draw_sparkle(fb, stride, bpp, w * 4 / 5, h * 1 / 3, true);
+    draw_sparkle(fb, stride, bpp, w * 1 / 3, h * 1 / 2, false);
+    draw_sparkle(fb, stride, bpp, w * 2 / 3, h * 2 / 3, false);
+
+    // === SUBTITLE "Xiaomi" → "ANKH Kernel" ===
+    let sub = b"A N K H   K E R N E L";
+    let gw = font::GLYPH_W;
+    let sub_x = (w - sub.len() as u32 * gw) / 2;
+    let brand_y = h * 1 / 3 - font::GLYPH_H;
+    for (i, &ch) in sub.iter().enumerate() {
+        draw_ch(fb, stride, bpp, sub_x + i as u32 * gw, brand_y, ch, theme::BRAND_DIM);
     }
 
-    // === Aurora glow accents (decorative light blobs) ===
-    draw_glow(fb, stride, bpp, w * 1 / 4, h * 1 / 3, 120, theme::WALL_ACCENT1, 25);
-    draw_glow(fb, stride, bpp, w * 3 / 4, h * 2 / 5, 100, theme::WALL_ACCENT3, 20);
-    draw_glow(fb, stride, bpp, w / 2, h * 1 / 2, 80, theme::WALL_ACCENT2, 15);
-
-    // === ANKH LOGO ===
+    // === LARGE "ANKH" LOGO (MiMo Code style, orange accent) ===
     let logo = b"ANKH";
-    let gw = font::GLYPH_W;
-    let gh = font::GLYPH_H;
-    let logo_w = logo.len() as u32 * gw * 3; // 3x scale
-    let lx = (w - logo_w) / 2;
-    let ly = h / 2 - gh * 3 - 16;
-
-    // Logo glow behind text
-    let cx = lx + logo_w / 2;
-    let cy = ly + gh * 3 / 2;
-    draw_glow(fb, stride, bpp, cx, cy, 100, theme::WALL_ACCENT1, 30);
+    let logo_char_w = 5; // 5 columns per character in pixel art
+    let logo_scale = 6; // 6x scale
+    let block = logo_scale as u32;
+    let logo_total_w = logo.len() as u32 * (logo_char_w as u32 * block + block * 2);
+    let lx = (w - logo_total_w) / 2;
+    let ly = brand_y + 12;
 
     for (i, &ch) in logo.iter().enumerate() {
         let glyph = &font::FONT_8X16[(ch as usize) & 127];
-        for gy in 0..gh {
+        let char_offset = i as u32 * (logo_char_w as u32 * block + block * 2);
+        for gy in 0..font::GLYPH_H {
             let bits = glyph[gy as usize];
             for bit in 0..8u32 {
                 if bits & (0x80 >> bit) != 0 {
-                    for sy in 0..3u32 {
-                        for sx in 0..3u32 {
-                            let px_x = lx + i as u32 * gw * 3 + bit * 3 + sx;
-                            let px_y = ly + gy * 3 + sy;
-                            if px_y < tb_y {
-                                px(fb, stride, bpp, px_x, px_y, theme::WALL_ACCENT1);
-                            }
+                    for sy in 0..block {
+                        for sx in 0..block {
+                            let px_x = lx + char_offset + (bit as u32 + 2) * block + sx;
+                            let px_y = ly + gy as u32 * block + sy;
+                            let c = if i % 2 == 0 { theme::BRAND_ACCENT } else { theme::BRAND_WHITE };
+                            px(fb, stride, bpp, px_x, px_y, c);
                         }
                     }
                 }
@@ -64,148 +66,151 @@ pub fn render_desktop(fb: usize, w: u32, h: u32, stride: u32, bpp: u32) {
         }
     }
 
-    // Subtitle
-    let sub = b"O P E R A T I N G   S Y S T E M";
-    let sx = (w - sub.len() as u32 * gw) / 2;
-    let sy = ly + gh * 3 + 24;
-    for (i, &ch) in sub.iter().enumerate() {
-        draw_ch(fb, stride, bpp, sx + i as u32 * gw, sy, ch, theme::TASKBAR_DIM);
+    // === DOTTED DECORATION LINE ===
+    let line_y = ly + font::GLYPH_H as u32 * block + 20;
+    let line_start = w / 4;
+    let line_end = w * 3 / 4;
+    for x in (line_start..line_end).step_by(8) {
+        px(fb, stride, bpp, x, line_y, theme::LINE_DOT);
+        px(fb, stride, bpp, x + 1, line_y, theme::LINE_DOT);
+        px(fb, stride, bpp, x + 2, line_y, theme::LINE_DOT);
     }
 
-    // Version
-    let ver = b"v0.1.0  •  bare metal  •  rust";
-    let vx = (w - ver.len() as u32 * gw) / 2;
-    let vy = sy + 20;
-    for (i, &ch) in ver.iter().enumerate() {
-        draw_ch(fb, stride, bpp, vx + i as u32 * gw, vy, ch, Color::rgb(69, 71, 90));
+    // === INPUT BOX (glass effect, centered) ===
+    let box_w = w * 3 / 5;
+    let box_h = 52u32;
+    let box_x = (w - box_w) / 2;
+    let box_y = h * 2 / 3 - box_h / 2;
+
+    // Box shadow (offset down-right)
+    fill_rect(fb, stride, bpp, box_x + 2, box_y + 2, box_w, box_h, Color::rgb(12, 12, 12));
+
+    // Box background
+    fill_rect(fb, stride, bpp, box_x, box_y, box_w, box_h, theme::INPUT_BG);
+
+    // Left accent bar (orange)
+    fill_rect(fb, stride, bpp, box_x, box_y, 3, box_h, theme::INPUT_ACCENT);
+
+    // Top border highlight
+    for x in box_x..(box_x + box_w) {
+        px(fb, stride, bpp, x, box_y, theme::INPUT_BORDER);
     }
 
-    // === TASKBAR (glass effect) ===
-    // Background
-    for y in tb_y..h {
-        for x in 0..w {
-            px(fb, stride, bpp, x, y, theme::TASKBAR_BG);
+    // Cursor blink placeholder
+    let cursor_x = box_x + 16;
+    let cursor_y = box_y + (box_h - font::GLYPH_H) / 2;
+    fill_rect(fb, stride, bpp, cursor_x, cursor_y, 2, font::GLYPH_H, theme::INPUT_ACCENT);
+
+    // === BOTTOM HINTS ===
+    let hint_y = box_y + box_h + 20;
+    let hints: &[(&[u8], Color)] = &[
+        (b"tab  ", theme::BRAND_DIM),
+        (b"switch mode", theme::BRAND_DARK),
+        (b"   ", theme::BRAND_DIM),
+        (b"ctrl+p  ", theme::BRAND_DIM),
+        (b"settings", theme::BRAND_DARK),
+    ];
+    // Simplified: just draw "tab switch mode   ctrl+p settings"
+    let hint_text = b"tab switch mode    ctrl+p settings";
+    let hint_x = (w - hint_text.len() as u32 * gw) / 2;
+    for (i, &ch) in hint_text.iter().enumerate() {
+        draw_ch(fb, stride, bpp, hint_x + i as u32 * gw, hint_y, ch, theme::BRAND_DARK);
+    }
+
+    // === TIP TEXT ===
+    let tip_y = hint_y + 28;
+    let tip = b"Type 'help' for commands";
+    let tip_x = (w - tip.len() as u32 * gw) / 2;
+    // Orange bullet
+    fill_rect(fb, stride, bpp, tip_x - 12, tip_y + 4, 6, 6, theme::BRAND_ACCENT);
+    for (i, &ch) in tip.iter().enumerate() {
+        draw_ch(fb, stride, bpp, tip_x + i as u32 * gw, tip_y, ch, theme::BRAND_DIM);
+    }
+}
+
+/// Draw a sparkle/star decoration (4-pointed star pattern).
+fn draw_sparkle(fb: usize, stride: u32, bpp: u32, cx: u32, cy: u32, bright: bool) {
+    let c = if bright { theme::SPARKLE_BRIGHT } else { theme::SPARKLE };
+    // Center dot
+    px(fb, stride, bpp, cx, cy, c);
+    // Arms
+    for d in 1..3u32 {
+        let arm = if bright { 3 } else { 2 };
+        if d <= arm {
+            px(fb, stride, bpp, cx - d, cy, c);
+            px(fb, stride, bpp, cx + d, cy, c);
+            px(fb, stride, bpp, cx, cy - d, c);
+            px(fb, stride, bpp, cx, cy + d, c);
         }
     }
-    // Top border (subtle highlight line)
-    for x in 0..w {
-        px(fb, stride, bpp, x, tb_y, theme::TASKBAR_BORDER_TOP);
-        px(fb, stride, bpp, x, tb_y + 1, Color::rgb(40, 40, 56));
-    }
-
-    // Start button (pill shape)
-    let btn_w = 72u32;
-    let btn_h = TASKBAR_H - 12;
-    let btn_x = 8;
-    let btn_y = tb_y + 6;
-    fill_rect(fb, stride, bpp, btn_x, btn_y, btn_w, btn_h, theme::START_BTN_BG);
-    let label = b"ANKH";
-    for (i, &ch) in label.iter().enumerate() {
-        draw_ch(fb, stride, bpp, btn_x + 12 + i as u32 * gw, btn_y + 10, ch, theme::START_BTN_TEXT);
-    }
-
-    // Separator
-    let sep_x = btn_x + btn_w + 8;
-    for y in (tb_y + 8)..(tb_y + TASKBAR_H - 8) {
-        px(fb, stride, bpp, sep_x, y, theme::GLASS_BORDER);
-    }
-
-    // System tray (right side)
-    let tray_w = 140u32;
-    let tray_x = w - tray_w;
-    let label_text = b"QEMU VGA  640x480";
-    for (i, &ch) in label_text.iter().enumerate() {
-        draw_ch(fb, stride, bpp, tray_x + 12 + i as u32 * gw, tb_y + 14, ch, theme::TASKBAR_DIM);
+    // Diagonal tips for bright sparkles
+    if bright {
+        px(fb, stride, bpp, cx - 3, cy, c);
+        px(fb, stride, bpp, cx + 3, cy, c);
+        px(fb, stride, bpp, cx, cy - 3, c);
+        px(fb, stride, bpp, cx, cy + 3, c);
     }
 }
 
-/// Draw a taskbar tab for an active window.
-pub fn draw_taskbar_tab(fb: usize, stride: u32, bpp: u32, w: u32, h: u32, label: &str, active: bool) {
-    let tb_y = h - TASKBAR_H;
-    let tab_x = 96u32;
-    let tab_w = 160u32;
-    let tab_h = TASKBAR_H - 10;
-    let tab_y = tb_y + 5;
-    let bg = if active { theme::TASKBAR_ACTIVE_BG } else { theme::TASKBAR_HOVER_BG };
-    fill_rect(fb, stride, bpp, tab_x, tab_y, tab_w, tab_h, bg);
-
-    // Active indicator line at bottom
-    if active {
-        fill_rect(fb, stride, bpp, tab_x + 8, tab_y + tab_h - 2, tab_w - 16, 2, theme::WIN_TITLE_ACTIVE);
-    }
-
-    let bytes = label.as_bytes();
-    let text_x = tab_x + 12;
-    let text_y = tab_y + (tab_h - font::GLYPH_H) / 2;
-    for (i, &ch) in bytes.iter().enumerate() {
-        if i as u32 * font::GLYPH_W + 16 >= tab_w { break; }
-        draw_ch(fb, stride, bpp, text_x + i as u32 * font::GLYPH_W, text_y, ch, theme::TASKBAR_TEXT);
-    }
+/// Draw taskbar tab (minimal — just a small indicator).
+pub fn draw_taskbar_tab(_fb: usize, _stride: u32, _bpp: u32, _w: u32, _h: u32, _label: &str, _active: bool) {
+    // No taskbar in this minimalist design
 }
 
-/// Draw a window frame. Returns content area bounds (x, y, w, h).
+/// Draw a window frame. Returns content area bounds.
 pub fn draw_window_frame(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, w: u32, h: u32, title: &str, focused: bool) -> (u32, u32, u32, u32) {
-    let title_h = 32u32;
+    let title_h = 36u32;
 
-    // === SHADOW (3px offset, bottom-right) ===
-    fill_rect(fb, stride, bpp, x + 3, y + 3, w, h, Color::rgb(10, 10, 18));
+    // Shadow
+    fill_rect(fb, stride, bpp, x + 2, y + 2, w, h, Color::rgb(8, 8, 8));
 
-    // === WINDOW BORDER ===
-    let border_c = if focused { theme::WIN_BORDER_ACTIVE } else { theme::WIN_BORDER };
-    // 1px border all around
-    fill_rect(fb, stride, bpp, x, y, w, 1, border_c);
-    fill_rect(fb, stride, bpp, x, y + h - 1, w, 1, border_c);
-    fill_rect(fb, stride, bpp, x, y, 1, h, border_c);
-    fill_rect(fb, stride, bpp, x + w - 1, y, 1, h, border_c);
+    // Border
+    let bc = if focused { theme::INPUT_BORDER } else { Color::rgb(40, 40, 40) };
+    fill_rect(fb, stride, bpp, x, y, w, h, bc);
 
-    // === TITLE BAR ===
-    fill_rect(fb, stride, bpp, x + 1, y + 1, w - 2, title_h, theme::WIN_TITLE_BG);
+    // Title bar
+    fill_rect(fb, stride, bpp, x + 1, y + 1, w - 2, title_h, theme::INPUT_BG);
 
-    // Accent line at top of title bar
+    // Accent line at top
     if focused {
-        fill_rect(fb, stride, bpp, x + 1, y + 1, w - 2, 2, theme::WIN_TITLE_ACTIVE);
+        fill_rect(fb, stride, bpp, x + 1, y + 1, w - 2, 2, theme::BRAND_ACCENT);
     }
 
-    // Title text (vertically centered)
+    // Title text
     let gw = font::GLYPH_W;
     let title_y = y + 1 + (title_h - font::GLYPH_H) / 2 + 1;
-    let title_bytes = title.as_bytes();
-    for (i, &ch) in title_bytes.iter().enumerate() {
+    for (i, &ch) in title.as_bytes().iter().enumerate() {
         if i as u32 * gw + 16 >= w - 60 { break; }
-        draw_ch(fb, stride, bpp, x + 14 + i as u32 * gw, title_y, ch, theme::WIN_TITLE_FG);
+        draw_ch(fb, stride, bpp, x + 14 + i as u32 * gw, title_y, ch, theme::BRAND_WHITE);
     }
 
-    // === WINDOW BUTTONS (colored circles) ===
-    let btn_size = 12u32;
-    let btn_y = y + (title_h - btn_size) / 2 + 1;
+    // Buttons (circles)
+    let btn_r = 5u32;
+    let btn_y = y + title_h / 2 + 1;
 
     // Close (red)
-    let close_x = x + w - btn_size - 8;
-    draw_circle(fb, stride, bpp, close_x + btn_size / 2, btn_y + btn_size / 2, btn_size / 2, theme::WIN_CLOSE_BG);
-    draw_ch(fb, stride, bpp, close_x + 4, btn_y + 2, b'x', theme::WIN_BG);
+    let close_x = x + w - 20;
+    draw_filled_circle(fb, stride, bpp, close_x, btn_y, btn_r, theme::ANSI_RED);
 
-    // Maximize (yellow)
-    let max_x = close_x - btn_size - 6;
-    draw_circle(fb, stride, bpp, max_x + btn_size / 2, btn_y + btn_size / 2, btn_size / 2, theme::WIN_MAX_BG);
-    draw_ch(fb, stride, bpp, max_x + 4, btn_y + 2, b'=', theme::WIN_BG);
+    // Maximize
+    let max_x = close_x - 18;
+    draw_filled_circle(fb, stride, bpp, max_x, btn_y, btn_r, theme::BRAND_DIM);
 
-    // Minimize (green)
-    let min_x = max_x - btn_size - 6;
-    draw_circle(fb, stride, bpp, min_x + btn_size / 2, btn_y + btn_size / 2, btn_size / 2, theme::WIN_MIN_BG);
-    draw_ch(fb, stride, bpp, min_x + 4, btn_y + 2, b'-', theme::WIN_BG);
+    // Minimize
+    let min_x = max_x - 18;
+    draw_filled_circle(fb, stride, bpp, min_x, btn_y, btn_r, theme::BRAND_DIM);
 
-    // === CONTENT AREA ===
+    // Content area
     let cy = y + 1 + title_h;
-    let ch_h = h - title_h - 2;
-    fill_rect(fb, stride, bpp, x + 1, cy, w - 2, ch_h, theme::WIN_BG);
+    let ch = h - title_h - 2;
+    fill_rect(fb, stride, bpp, x + 1, cy, w - 2, ch, theme::BG_LIGHTER);
 
-    (x + 1, cy, w - 2, ch_h)
+    (x + 1, cy, w - 2, ch)
 }
 
-// === Helpers ===
+// === Drawing primitives ===
 
 fn px(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, c: Color) {
-    if x >= 0xFFFF || y >= 0xFFFF { return; }
     let off = (y as usize * stride as usize + x as usize * bpp as usize) as usize;
     unsafe {
         core::ptr::write_volatile((fb + off) as *mut u8, c.b);
@@ -236,83 +241,17 @@ fn fill_rect(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, w: u32, h: u32, c
     }
 }
 
-fn draw_circle(fb: usize, stride: u32, bpp: u32, cx: u32, cy: u32, radius: u32, c: Color) {
-    let r = radius as i32;
-    for dy in -r..=r {
-        for dx in -r..=r {
-            let dist_sq = (dx * dx + dy * dy) as u32;
-            let r_sq = (radius * radius) as u32;
-            // Filled circle with edge softening
-            if dist_sq <= r_sq {
+fn draw_filled_circle(fb: usize, stride: u32, bpp: u32, cx: u32, cy: u32, r: u32, c: Color) {
+    let ri = r as i32;
+    for dy in -ri..=ri {
+        for dx in -ri..=ri {
+            if (dx * dx + dy * dy) as u32 <= r * r {
                 let px_x = cx as i32 + dx;
                 let px_y = cy as i32 + dy;
                 if px_x >= 0 && px_y >= 0 {
-                    let edge_dist = r_sq - dist_sq;
-                    let edge_threshold = radius * 4; // soft edge
-                    if edge_dist > edge_threshold || dist_sq <= r_sq - radius * 2 {
-                        px(fb, stride, bpp, px_x as u32, px_y as u32, c);
-                    } else {
-                        // Anti-aliased edge
-                        let base = read_px(fb, stride, bpp, px_x as u32, px_y as u32);
-                        let blend_amt = (edge_dist * 256 / edge_threshold).min(255) as u8;
-                        let blended = Color::rgb(
-                            blend(base.r, c.r, blend_amt),
-                            blend(base.g, c.g, blend_amt),
-                            blend(base.b, c.b, blend_amt),
-                        );
-                        px(fb, stride, bpp, px_x as u32, px_y as u32, blended);
-                    }
+                    px(fb, stride, bpp, px_x as u32, px_y as u32, c);
                 }
             }
         }
     }
-}
-
-fn draw_glow(fb: usize, stride: u32, bpp: u32, cx: u32, cy: u32, radius: u32, color: Color, intensity: u8) {
-    let r2 = radius as i32;
-    for dy in -(r2)..=r2 {
-        for dx in -(r2)..=r2 {
-            let dist_sq = (dx * dx + dy * dy) as u32;
-            if dist_sq > (radius * radius) { continue; }
-            let px_x = cx as i32 + dx;
-            let px_y = cy as i32 + dy;
-            if px_x < 0 || px_y < 0 { continue; }
-            // Linear falloff instead of sqrt
-            let r_sq = (radius * radius) as i32;
-            let fade_raw = ((r_sq - dist_sq as i32) * intensity as i32 / r_sq) as u8;
-            if fade_raw == 0 { continue; }
-            let base = read_px(fb, stride, bpp, px_x as u32, px_y as u32);
-            let blended = Color::rgb(
-                blend(base.r, color.r, fade_raw),
-                blend(base.g, color.g, fade_raw),
-                blend(base.b, color.b, fade_raw),
-            );
-            px(fb, stride, bpp, px_x as u32, px_y as u32, blended);
-        }
-    }
-}
-
-fn read_px(fb: usize, stride: u32, bpp: u32, x: u32, y: u32) -> Color {
-    let off = (y as usize * stride as usize + x as usize * bpp as usize) as usize;
-    unsafe {
-        Color::rgb(
-            core::ptr::read_volatile((fb + off + 2) as *const u8),
-            core::ptr::read_volatile((fb + off + 1) as *const u8),
-            core::ptr::read_volatile((fb + off) as *const u8),
-        )
-    }
-}
-
-fn blend(a: u8, b: u8, amount: u8) -> u8 {
-    let a16 = a as u16;
-    let b16 = b as u16;
-    let amt = amount as u16;
-    let result = (a16 * (256 - amt) + b16 * amt) / 256;
-    result.min(255) as u8
-}
-
-fn lerp_f(a: u8, b: u8, t: f32) -> u8 {
-    let a_f = a as f32;
-    let b_f = b as f32;
-    (a_f + (b_f - a_f) * t).min(255.0).max(0.0) as u8
 }
