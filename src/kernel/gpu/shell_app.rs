@@ -203,6 +203,48 @@ impl ShellApp {
                 self.terminal.write_str("RED GRN BLU CYA\n", 0x0E, 0x00);
                 serial_print("RED GREEN BLUE CYAN MAGENTA YELLOW WHITE\n");
             }
+            _ if cmd.starts_with("cat ") => {
+                let filename = cmd[4..].trim();
+                // Build full path from cwd + filename
+                let mut path_buf = [0u8; 128];
+                let mut pi = 0;
+                for &b in self.cwd.iter() {
+                    if b == 0 { break; }
+                    if pi < 127 { path_buf[pi] = b; pi += 1; }
+                }
+                if pi > 1 {
+                    let last = path_buf[pi - 1];
+                    if last != b'/' {
+                        if pi < 127 { path_buf[pi] = b'/'; pi += 1; }
+                    }
+                }
+                for &b in filename.as_bytes() {
+                    if pi < 127 { path_buf[pi] = b; pi += 1; }
+                }
+                path_buf[pi] = 0;
+                let path = unsafe { core::str::from_utf8_unchecked(&path_buf[..pi]) };
+
+                if let Some((start, end)) = crate::kernel::ramfs::read_file_by_name(path) {
+                    if let Some(data) = crate::kernel::ramfs::get_file_data(start, end) {
+                        for &byte in data {
+                            if byte == b'\n' || byte == b'\r' {
+                                self.terminal.write_char(b'\n', 0x07, 0x00);
+                            } else if byte >= 0x20 && byte < 0x7F {
+                                self.terminal.write_char(byte, 0x07, 0x00);
+                            } else {
+                                self.terminal.write_char(b'.', 0x08, 0x00);
+                            }
+                        }
+                        self.terminal.write_char(b'\n', 0x07, 0x00);
+                    }
+                } else {
+                    self.terminal.write_str("cat: ", 0x0C, 0x00);
+                    self.terminal.write_str(filename, 0x0C, 0x00);
+                    self.terminal.write_str(": not found\n", 0x0C, 0x00);
+                }
+                serial_print(path);
+                serial_print("\n");
+            }
             _ if cmd.starts_with("echo ") => {
                 self.terminal.write_str(&cmd[5..], 0x07, 0x00);
                 self.terminal.write_char(b'\n', 0x07, 0x00);
