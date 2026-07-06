@@ -55,8 +55,9 @@ impl ShellApp {
         let mut len = 0;
         while len < CWD_SIZE && buf[len] != 0 { len += 1; }
         let cwd = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-        self.terminal.write_str(cwd, 0x0A, 0x00);
-        self.terminal.write_str("> ", 0x0A, 0x00);
+        self.terminal.write_str("❯ ", 0x0D, 0x00);  // Pink symbol
+        self.terminal.write_str(cwd, 0x09, 0x00);    // Blue path
+        self.terminal.write_char(b' ', 0x07, 0x00);
         serial_print(cwd);
         serial_print("> ");
     }
@@ -404,11 +405,22 @@ impl ShellApp {
 
 fn vga_to_rgb(idx: u8) -> Color {
     match idx & 0x0F {
-        0x00 => Color::rgb(0,0,0), 0x01 => Color::rgb(0,0,170), 0x02 => Color::rgb(0,170,0),
-        0x03 => Color::rgb(0,170,170), 0x04 => Color::rgb(170,0,0), 0x05 => Color::rgb(170,0,170),
-        0x06 => Color::rgb(170,85,0), 0x07 => theme::TERM_FG, 0x08 => Color::rgb(85,85,85),
-        0x09 => Color::rgb(85,85,255), 0x0A => theme::TERM_PROMPT, 0x0B => theme::TERM_HEADER,
-        0x0C => theme::TERM_ERROR, 0x0D => Color::rgb(255,85,255), 0x0E => Color::rgb(255,255,85),
-        0x0F => Color::rgb(255,255,255), _ => theme::TERM_FG,
+        0x00 => theme::ANSI_BLACK,          // Black
+        0x01 => theme::ANSI_BLUE,           // Blue
+        0x02 => theme::ANSI_GREEN,          // Green
+        0x03 => theme::ANSI_CYAN,           // Cyan
+        0x04 => theme::ANSI_RED,            // Red
+        0x05 => theme::ANSI_MAGENTA,        // Magenta
+        0x06 => theme::ANSI_YELLOW,         // Yellow
+        0x07 => theme::ANSI_WHITE,          // White (normal)
+        0x08 => theme::ANSI_BRIGHT_BLACK,   // Bright Black (gray)
+        0x09 => theme::ANSI_BRIGHT_BLUE,    // Bright Blue
+        0x0A => theme::ANSI_BRIGHT_GREEN,   // Bright Green
+        0x0B => theme::ANSI_BRIGHT_CYAN,    // Bright Cyan
+        0x0C => theme::ANSI_BRIGHT_RED,     // Bright Red
+        0x0D => theme::ANSI_BRIGHT_MAGENTA, // Bright Magenta
+        0x0E => theme::ANSI_BRIGHT_YELLOW,  // Bright Yellow
+        0x0F => theme::ANSI_BRIGHT_WHITE,   // Bright White
+        _ => theme::ANSI_WHITE,
     }
 }
