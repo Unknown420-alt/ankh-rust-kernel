@@ -12,3 +12,5 @@ pub mod double_buffer;
 pub mod compositor;
 pub mod window;
 pub mod widget;
+pub mod desktop;
+pub mod terminal;
