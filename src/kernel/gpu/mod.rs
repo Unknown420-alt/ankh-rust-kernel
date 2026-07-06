@@ -15,3 +15,5 @@ pub mod widget;
 pub mod desktop;
 pub mod terminal;
 pub mod shell_app;
+pub mod font;
+pub mod vesa;

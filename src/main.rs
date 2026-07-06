@@ -164,6 +164,10 @@ pub extern "C" fn kernel_main(_magic: u64, _info: u64, _mode: u64) -> ! {
     // Probe for VirtIO NIC (QEMU virtio-net-pci)
     kernel::io::early_print("[VIRTIO] Scanning PCI bus...\n");
     kernel::pci::pci_scan_all();
+
+    // VGA graphics mode init — attempts VBE via PCI VGA device
+    // Falls back to VGA text mode if no display or VBE fails
+    kernel::gpu::vesa::try_init_graphics();
     kernel::io::early_print("[VIRTIO] Probe NIC...\n");
     if kernel::virtio_net::init() {
         kernel::io::early_print("[OK] VirtIO NIC ready\n");
