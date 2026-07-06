@@ -6,6 +6,7 @@
 use crate::kernel::gpu::terminal::TerminalWidget;
 
 const CMD_BUF_SIZE: usize = 256;
+const CWD_SIZE: usize = 64;
 
 fn serial_print(s: &str) {
     crate::kernel::io::early_print(s);
@@ -16,6 +17,7 @@ pub struct ShellApp {
     pub cmd_buf: [u8; CMD_BUF_SIZE],
     pub cmd_len: usize,
     pub running: bool,
+    pub cwd: [u8; CWD_SIZE],
 }
 
 impl ShellApp {
@@ -23,14 +25,31 @@ impl ShellApp {
         let mut terminal = TerminalWidget::new(0.0, 0.0, 80, 25);
         terminal.write_str("ANKH OS v0.1.0\n", 0x0B, 0x00);
         terminal.write_str("Type 'help' for commands\n\n", 0x07, 0x00);
-        terminal.write_str("/> ", 0x0A, 0x00);
+
+        let mut cwd = [0u8; CWD_SIZE];
+        cwd[0] = b'/';
 
         ShellApp {
             terminal,
             cmd_buf: [0u8; CMD_BUF_SIZE],
             cmd_len: 0,
             running: true,
+            cwd,
         }
+    }
+
+    fn cwd_str(&self) -> &str {
+        let mut len = 0;
+        while len < CWD_SIZE && self.cwd[len] != 0 { len += 1; }
+        unsafe { core::str::from_utf8_unchecked(&self.cwd[..len]) }
+    }
+
+    fn prompt(&mut self) {
+        let cwd = self.cwd_str();
+        self.terminal.write_str(cwd, 0x0A, 0x00);
+        self.terminal.write_str("> ", 0x0A, 0x00);
+        serial_print(cwd);
+        serial_print("> ");
     }
 
     pub fn render(&mut self) {
@@ -64,12 +83,13 @@ impl ShellApp {
         let cmd = cmd.trim();
         if cmd.is_empty() { return; }
 
-        // Always echo to serial for test compatibility
         match cmd {
             "help" => {
                 self.terminal.write_str("Commands:\n", 0x0B, 0x00);
                 self.terminal.write_str("  help     Show this help\n", 0x07, 0x00);
                 self.terminal.write_str("  edit     Text editor\n", 0x07, 0x00);
+                self.terminal.write_str("  cd       Change directory\n", 0x07, 0x00);
+                self.terminal.write_str("  pwd      Print working dir\n", 0x07, 0x00);
                 self.terminal.write_str("  clear    Clear screen\n", 0x07, 0x00);
                 self.terminal.write_str("  version  Kernel version\n", 0x07, 0x00);
                 self.terminal.write_str("  cpu      CPU info\n", 0x07, 0x00);
@@ -77,20 +97,61 @@ impl ShellApp {
                 self.terminal.write_str("  ps       Process list\n", 0x07, 0x00);
                 self.terminal.write_str("  ls       List files\n", 0x07, 0x00);
                 self.terminal.write_str("  color    Color test\n", 0x07, 0x00);
-                serial_print("Commands:\n");
-                serial_print("  help     Show this help\n");
-                serial_print("  edit     Text editor\n");
-                serial_print("  clear    Clear screen\n");
-                serial_print("  version  Kernel version\n");
-                serial_print("  cpu      CPU info\n");
-                serial_print("  mem      Memory info\n");
-                serial_print("  ps       Process list\n");
-                serial_print("  echo     Print text\n");
-                serial_print("  ls       List files\n");
-                serial_print("  neural   Neural memory info\n");
-                serial_print("  color    Color test\n");
+                serial_print("Commands: help cd pwd clear version cpu mem ps ls color echo neural\n");
             }
             "clear" => self.terminal.clear(),
+            "pwd" => {
+                self.terminal.write_str(self.cwd_str(), 0x07, 0x00);
+                self.terminal.write_char(b'\n', 0x07, 0x00);
+                serial_print(self.cwd_str());
+                serial_print("\n");
+            }
+            "cd" => {
+                // cd with no args goes to /
+                self.cwd[0] = b'/';
+                self.cwd[1] = 0;
+            }
+            _ if cmd.starts_with("cd ") => {
+                let path = cmd[3..].trim();
+                if path == "/" || path.is_empty() {
+                    self.cwd[0] = b'/';
+                    self.cwd[1] = 0;
+                } else if path == ".." {
+                    // Go up one level
+                    let mut last_slash = 0;
+                    let cwd = self.cwd;
+                    for i in 0..CWD_SIZE {
+                        if cwd[i] == 0 { break; }
+                        if cwd[i] == b'/' && i > 0 { last_slash = i; }
+                    }
+                    if last_slash == 0 {
+                        self.cwd[1] = 0; // Stay at /
+                    } else {
+                        self.cwd[last_slash] = 0;
+                    }
+                } else if path.starts_with('/') {
+                    // Absolute path
+                    let len = path.len().min(CWD_SIZE - 1);
+                    self.cwd[..len].copy_from_slice(path.as_bytes());
+                    self.cwd[len] = 0;
+                } else {
+                    // Relative path: append to cwd
+                    let mut cur_len = 0;
+                    while cur_len < CWD_SIZE && self.cwd[cur_len] != 0 { cur_len += 1; }
+                    let add = path.as_bytes();
+                    if cur_len > 1 {
+                        self.cwd[cur_len] = b'/';
+                        cur_len += 1;
+                    }
+                    let room = CWD_SIZE - cur_len;
+                    let copy_len = add.len().min(room - 1);
+                    self.cwd[cur_len..cur_len + copy_len].copy_from_slice(&add[..copy_len]);
+                    self.cwd[cur_len + copy_len] = 0;
+                }
+                serial_print("cd ");
+                serial_print(self.cwd_str());
+                serial_print("\n");
+            }
             "version" => {
                 self.terminal.write_str("ANKH OS v0.1.0 (Rust kernel, no_std)\n", 0x07, 0x00);
                 serial_print("ANKH OS v0.1.0 (Rust kernel)\n");
@@ -142,13 +203,34 @@ impl ShellApp {
 
     pub fn handle_key(&mut self, ch: u8) -> bool {
         match ch {
-            b'\r' | bb'\n' => {
+            b'\r' | b'\n' => {
                 self.terminal.write_char(b'\n', 0x07, 0x00);
                 self.execute();
                 self.cmd_clear();
-                self.terminal.write_str("/> ", 0x0A, 0x00);
+                self.prompt();
                 false
             }
+            0x08 => {
+                if self.cmd_pop() {
+                    self.terminal.write_char(0x08, 0x07, 0x00);
+                }
+                false
+            }
+            0x03 => {
+                self.terminal.write_str("^C\n", 0x0C, 0x00);
+                self.cmd_clear();
+                self.prompt();
+                false
+            }
+            0x1B => true,
+            c if c >= 0x20 && c < 0x7F => {
+                self.cmd_push(c);
+                self.terminal.write_char(c, 0x0A, 0x00);
+                false
+            }
+            _ => false,
+        }
+    }
             0x08 => {
                 if self.cmd_pop() {
                     self.terminal.write_char(0x08, 0x07, 0x00);
@@ -172,6 +254,7 @@ impl ShellApp {
     }
 
     pub fn run(&mut self) {
+        self.prompt();
         self.render();
         while self.running {
             // Serial ring buffer
