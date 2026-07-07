@@ -18,3 +18,8 @@ pub mod shell_app;
 pub mod font;
 pub mod vesa;
 pub mod theme;
+pub mod buffer;
+pub mod layout;
+pub mod widget_block;
+pub mod widget_paragraph;
+pub mod widget_table;
