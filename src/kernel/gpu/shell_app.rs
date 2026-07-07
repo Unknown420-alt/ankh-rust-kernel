@@ -1,4 +1,4 @@
-//! Shell App — clean minimal dark terminal
+//! Shell App — Ratatui-inspired TUI layout
 use crate::kernel::gpu::terminal::TerminalWidget;
 use crate::kernel::gpu::color::Color;
 use crate::kernel::gpu::{desktop, display, font, theme, vesa};
@@ -22,22 +22,19 @@ impl ShellApp {
         let mut terminal = TerminalWidget::new(0.0, 0.0, 80, 30);
         terminal.write_str("ANKH OS v0.1.0\n", 0x0B, 0x00);
         terminal.write_str("Type 'help' for commands\n\n", 0x07, 0x00);
-        let mut cwd = [0u8; CWD_SIZE];
-        cwd[0] = b'/';
+        let mut cwd = [0u8; CWD_SIZE]; cwd[0] = b'/';
         ShellApp { terminal, cmd_buf: [0u8; CMD_BUF_SIZE], cmd_len: 0, running: true, cwd, desktop_drawn: false }
     }
 
     fn cwd_buf(&self) -> [u8; CWD_SIZE] {
-        let mut b = [0u8; CWD_SIZE];
-        let mut i = 0;
+        let mut b = [0u8; CWD_SIZE]; let mut i = 0;
         while i < CWD_SIZE && self.cwd[i] != 0 { b[i] = self.cwd[i]; i += 1; }
         b
     }
 
     fn prompt(&mut self) {
         let b = self.cwd_buf();
-        let mut len = 0;
-        while len < CWD_SIZE && b[len] != 0 { len += 1; }
+        let mut len = 0; while len < CWD_SIZE && b[len] != 0 { len += 1; }
         let s = unsafe { core::str::from_utf8_unchecked(&b[..len]) };
         self.terminal.write_str(s, 0x09, 0x00);
         self.terminal.write_str("> ", 0x0D, 0x00);
@@ -57,24 +54,87 @@ impl ShellApp {
         let b = unsafe { display::FB_BPP };
         if fb == 0 || w == 0 { return; }
 
-        if !self.desktop_drawn {
-            desktop::render_desktop(fb, w, h, s, b);
+        if !self.desktop_drawn || self.terminal.dirty {
             self.desktop_drawn = true;
-        }
 
-        if self.terminal.dirty {
-            // Center the terminal: full width minus padding, vertically centered
-            let pad = 20u32;
-            let cols_w = 80u32 * font::GLYPH_W;
-            let term_x = if cols_w + pad * 2 < w { (w - cols_w) / 2 } else { pad };
-            let term_y = 60u32;
-            self.render_terminal_region(fb, term_x, term_y, w - pad * 2, h - term_y - pad, s, b);
+            // Clear screen
+            desktop::clear(fb, s, b, w, h);
+
+            let gw = font::GLYPH_W;
+            let gh = font::GLYPH_H;
+            let pad = 4u32;
+
+            // === TOP BAR: "ANKH OS" title block ===
+            let bar_h = gh + 4;
+            desktop::fill(fb, s, b, 0, 0, w, bar_h, theme::TITLE_BG);
+            // Title text
+            desktop::draw_text(fb, s, b, pad + 1, 2, "ANKH OS", theme::FG);
+            // Right side: status
+            let status = "v0.1.0";
+            let status_x = w - pad - status.len() as u32 * gw;
+            desktop::draw_text(fb, s, b, status_x, 2, status, theme::DIM);
+            // Bottom separator
+            for x in 0..w { desktop::px(fb, s, b, x, bar_h, theme::BORDER); }
+
+            // === MAIN CONTENT: bordered terminal block ===
+            let content_y = bar_h + 1;
+            let content_h = h - bar_h - 2; // leave room for status bar
+            let content_w = w - 2; // full width minus 1px each side
+
+            // Draw bordered block with title
+            let prompt_b = self.cwd_buf();
+            let mut plen = 0;
+            while plen < CWD_SIZE && prompt_b[plen] != 0 { plen += 1; }
+            let prompt_str = unsafe { core::str::from_utf8_unchecked(&prompt_b[..plen]) };
+
+            // Build title string: "  Terminal — /home"
+            let mut title_buf = [0u8; 48];
+            let mut ti = 0;
+            let title_prefix = b"  Terminal";
+            for &c in title_prefix { if ti < 48 { title_buf[ti] = c; ti += 1; } }
+            let title_sep = b" \x{E2}"; // en-dash won't work in bitmap, use --
+            let title_sep2 = b"-- ";
+            for &c in title_sep2 { if ti < 48 { title_buf[ti] = c; ti += 1; } }
+            for &c in prompt_str.as_bytes() { if ti < 48 { title_buf[ti] = c; ti += 1; } }
+            let title = unsafe { core::str::from_utf8_unchecked(&title_buf[..ti]) };
+
+            let (cx, cy) = desktop::draw_block(fb, s, b, pad, content_y, content_w, content_h, title, true);
+
+            // Render terminal content inside the block
+            let inner_w = content_w.saturating_sub(4);
+            let inner_h = content_h.saturating_sub(2);
+            self.render_terminal_in(fb, cx, cy, inner_w, inner_h, s, b);
+
+            // === STATUS BAR ===
+            let status_y = h - 1;
+            desktop::fill(fb, s, b, 0, status_y, w, 1, theme::TITLE_BG);
+            let help_text = "F1:help  F2:clear  Ctrl+C:cancel";
+            desktop::draw_text(fb, s, b, pad, status_y, help_text, theme::DIM);
+            // Right-aligned info
+            let uptime_s = crate::kernel::time::get_uptime_seconds();
+            let mins = uptime_s / 60;
+            let secs = uptime_s % 60;
+            let mut uptime_buf = [0u8; 12];
+            uptime_buf[0] = b'u'; uptime_buf[1] = b'p'; uptime_buf[2] = b't';
+            uptime_buf[3] = b'i'; uptime_buf[4] = b'm'; uptime_buf[5] = b'e';
+            uptime_buf[6] = b' ';
+            uptime_buf[7] = b'0' + (mins / 10) as u8;
+            uptime_buf[8] = b'0' + (mins % 10) as u8;
+            uptime_buf[9] = b':';
+            uptime_buf[10] = b'0' + (secs / 10) as u8;
+            uptime_buf[11] = b'0' + (secs % 10) as u8;
+            let uptime = unsafe { core::str::from_utf8_unchecked(&uptime_buf) };
+            let ux = w - pad - uptime.len() as u32 * gw;
+            desktop::draw_text(fb, s, b, ux, status_y, uptime, theme::DIM);
+
             self.terminal.dirty = false;
         }
     }
 
-    fn render_terminal_region(&self, fb: usize, rx: u32, ry: u32, rw: u32, rh: u32, stride: u32, bpp: u32) {
-        fill(fb, stride, bpp, rx, ry, rw, rh, theme::BG);
+    fn render_terminal_in(&self, fb: usize, rx: u32, ry: u32, rw: u32, rh: u32, stride: u32, bpp: u32) {
+        // Dark content background
+        desktop::fill(fb, stride, bpp, rx - 1, ry, rw + 2, rh, theme::BG);
+
         let gw = font::GLYPH_W;
         let gh = font::GLYPH_H;
         let cols = (rw / gw) as usize;
@@ -159,8 +219,7 @@ impl ShellApp {
                 let b = self.cwd_buf();
                 let mut len = 0; while len < CWD_SIZE && b[len] != 0 { len += 1; }
                 let s = unsafe { core::str::from_utf8_unchecked(&b[..len]) };
-                self.terminal.write_str(s, 0x07, 0x00);
-                self.terminal.write_char(b'\n', 0x07, 0x00);
+                self.terminal.write_str(s, 0x07, 0x00); self.terminal.write_char(b'\n', 0x07, 0x00);
                 serial_print(s); serial_print("\n");
             }
             "cd" => { self.cwd[0] = b'/'; self.cwd[1] = 0; }
@@ -176,8 +235,7 @@ impl ShellApp {
                     let len = path.len().min(CWD_SIZE - 1);
                     self.cwd[..len].copy_from_slice(path.as_bytes()); self.cwd[len] = 0;
                 } else {
-                    let mut cl = 0;
-                    while cl < CWD_SIZE && self.cwd[cl] != 0 { cl += 1; }
+                    let mut cl = 0; while cl < CWD_SIZE && self.cwd[cl] != 0 { cl += 1; }
                     if cl > 1 { self.cwd[cl] = b'/'; cl += 1; }
                     let add = path.as_bytes();
                     let c = add.len().min(CWD_SIZE - cl - 1);
@@ -270,14 +328,12 @@ impl ShellApp {
             "mem" => { self.terminal.write_str("heap 4MB\n", 0x07, 0x00); serial_print("heap 4MB\n"); }
             "df" => {
                 let used = unsafe { crate::kernel::ramfs::RAMFS_INSTANCE.data_used() };
-                let pct = used * 100 / crate::kernel::ramfs::RAMFS_MAX_DATA;
                 let uk = used / 1024;
                 self.terminal.write_str("ramfs 512K ", 0x08, 0x00);
                 self.terminal.write_str("used=", 0x07, 0x00);
                 if uk >= 10 { self.terminal.write_char(b'0' + (uk / 10) as u8, 0x07, 0x00); }
                 self.terminal.write_char(b'0' + (uk % 10) as u8, 0x07, 0x00);
-                self.terminal.write_char(b'k', 0x07, 0x00);
-                self.terminal.write_char(b'\n', 0x07, 0x00);
+                self.terminal.write_char(b'k', 0x07, 0x00); self.terminal.write_char(b'\n', 0x07, 0x00);
                 serial_print("ramfs 512K\n");
             }
             "ps" => {
@@ -294,9 +350,7 @@ impl ShellApp {
                 self.terminal.write_char(b'\n', 0x07, 0x00);
                 serial_print(&cmd[5..]); serial_print("\n");
             }
-            _ => {
-                self.terminal.write_str("unknown command\n", 0x0C, 0x00);
-            }
+            _ => { self.terminal.write_str("command not found\n", 0x0C, 0x00); }
         }
     }
 
@@ -350,19 +404,5 @@ fn color(idx: u8) -> Color {
         0x0C => theme::ANSI_BRIGHT_RED, 0x0D => theme::ANSI_BRIGHT_MAGENTA,
         0x0E => theme::ANSI_BRIGHT_YELLOW, 0x0F => theme::ANSI_BRIGHT_WHITE,
         _ => theme::ANSI_WHITE,
-    }
-}
-
-fn fill(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, w: u32, h: u32, c: Color) {
-    for dy in 0..h {
-        for dx in 0..w {
-            let off = ((y + dy) as usize * stride as usize + (x + dx) as usize * bpp as usize) as usize;
-            unsafe {
-                core::ptr::write_volatile((fb + off) as *mut u8, c.b);
-                core::ptr::write_volatile((fb + off + 1) as *mut u8, c.g);
-                core::ptr::write_volatile((fb + off + 2) as *mut u8, c.r);
-                if bpp >= 4 { core::ptr::write_volatile((fb + off + 3) as *mut u8, 0xFF); }
-            }
-        }
     }
 }
