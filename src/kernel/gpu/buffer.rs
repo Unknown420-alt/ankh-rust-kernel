@@ -62,12 +62,12 @@ pub struct DirtySpan {
 pub struct Buffer {
     pub width: usize,
     pub height: usize,
-    cells: [Cell; 80 * 30],      // current frame
-    prev: [Cell; 80 * 30],       // previous frame for diff
-    dirty_rows: [u8; 30],        // bitmap: which rows changed
-    dirty_spans: [[DirtySpan; 16]; 30], // per-row dirty intervals
-    dirty_counts: [u8; 30],      // how many spans per row
-    generation: u16,             // bumped every frame
+    pub cells: [Cell; 80 * 30],
+    pub prev: [Cell; 80 * 30],
+    pub dirty_rows: [u8; 30],
+    pub dirty_spans: [[DirtySpan; 16]; 30],
+    pub dirty_counts: [u8; 30],
+    pub generation: u16,
 }
 
 impl Buffer {
@@ -96,6 +96,16 @@ impl Buffer {
                 self.cells[i] = cell;
                 self.mark_cell_dirty(x, y);
             }
+        }
+    }
+
+    /// Get a reference to a cell (read-only).
+    #[inline]
+    pub fn get_cell(&self, x: usize, y: usize) -> Cell {
+        if x < self.width && y < self.height {
+            self.cells[self.idx(x, y)]
+        } else {
+            Cell::SPACE
         }
     }
 

@@ -1,14 +1,9 @@
-//! Block widget — bordered container with title (Ratatui-style)
-//!
-//! Draws borders (plain, rounded, double) around an area with optional
-//! title text, providing the foundation for all other widgets.
-
+//! Block widget — bordered container with title
 use crate::kernel::gpu::buffer::{Buffer, Cell};
 use crate::kernel::gpu::color::Color;
 use crate::kernel::gpu::layout::Rect;
 use crate::kernel::gpu::theme;
 
-/// Which borders to draw
 #[derive(Clone, Copy)]
 pub struct Borders(u8);
 
@@ -19,126 +14,98 @@ impl Borders {
     pub const LEFT: Borders = Borders(0b1000);
     pub const ALL: Borders = Borders(0b1111);
     pub const NONE: Borders = Borders(0b0000);
-
-    pub const fn contains(self, other: Borders) -> bool {
-        (self.0 & other.0) != 0
-    }
+    pub const fn contains(self, other: Borders) -> bool { (self.0 & other.0) != 0 }
 }
 
-/// A bordered container widget
-pub struct Block<'a> {
-    pub title: &'a str,
+/// Bordered container — renders borders with optional title and returns inner area.
+pub struct Block {
+    pub title: [u8; 48],
+    pub title_len: usize,
     pub borders: Borders,
-    pub border_style: [Color; 2], // [border_color, title_color]
-    pub style: [Color; 2],        // [bg, fg]
+    pub border_color: Color,
+    pub title_color: Color,
+    pub bg: Color,
 }
 
-impl<'a> Block<'a> {
+impl Block {
     pub fn new() -> Self {
         Block {
-            title: "",
+            title: [0u8; 48], title_len: 0,
             borders: Borders::ALL,
-            border_style: [theme::BORDER, theme::FG],
-            style: [theme::BG, theme::FG],
+            border_color: theme::BORDER, title_color: theme::FG,
+            bg: theme::BG,
         }
     }
 
-    pub fn title(mut self, t: &'a str) -> Self { self.title = t; self }
-    pub fn borders(mut self, b: Borders) -> Self { self.borders = b; self }
-    pub fn border_color(mut self, c: Color) -> Self { self.border_style[0] = c; self }
-    pub fn title_color(mut self, c: Color) -> Self { self.border_style[1] = c; self }
-    pub fn bg(mut self, c: Color) -> Self { self.style[0] = c; self }
-    pub fn fg(mut self, c: Color) -> Self { self.style[1] = c; self }
+    pub fn title_str(mut self, s: &str) -> Self {
+        let len = s.len().min(47);
+        self.title[..len].copy_from_slice(s.as_bytes());
+        self.title_len = len;
+        self
+    }
 
-    /// Draw the block into the buffer at the given area.
-    /// Returns the inner area (inside borders) for content rendering.
+    pub fn border_color(mut self, c: Color) -> Self { self.border_color = c; self }
+    pub fn title_color(mut self, c: Color) -> Self { self.title_color = c; self }
+    pub fn bg(mut self, c: Color) -> Self { self.bg = c; self }
+
+    /// Draw the block. Returns the inner content area.
     pub fn render(&self, area: Rect, buf: &mut Buffer) -> Rect {
-        let bc = self.border_style[0];
-        let tc = self.border_style[1];
-        let bg = self.style[0];
+        let bc = self.border_color;
+        let tc = self.title_color;
+        let bg = self.bg;
 
-        // Fill entire area with background
-        buf.fill_rect(area.x, area.y, area.w, area.h, b' ', Color::rgb(200, 200, 200), bg);
+        // Fill background
+        buf.fill_rect(area.x, area.y, area.w, area.h, b' ', theme::FG, bg);
 
-        let w = area.w;
-        let h = area.h;
-
-        if h < 2 || w < 2 {
-            return Rect::new(area.x + 1, area.y + 1, w.saturating_sub(2), h.saturating_sub(2));
+        if area.h < 2 || area.w < 2 {
+            return Rect::new(area.x + 1, area.y + 1, area.w.saturating_sub(2), area.h.saturating_sub(2));
         }
 
-        // Top border
+        // Top border with title
         if self.borders.contains(Borders::TOP) {
-            // Top-left corner
             buf.set_cell(area.x, area.y, Cell::new(b'+', bc, bg));
-            // Top edge
-            for x in (area.x + 1)..(area.x + w - 1) {
+            for x in (area.x + 1)..(area.x + area.w - 1) {
                 buf.set_cell(x, area.y, Cell::new(b'-', bc, bg));
             }
-            // Top-right corner
-            buf.set_cell(area.x + w - 1, area.y, Cell::new(b'+', bc, bg));
-
-            // Title on top border
-            if !self.title.is_empty() && w > 4 {
-                let title_x = area.x + 3;
-                let max_title_len = w.saturating_sub(6);
-                let title_len = self.title.len().min(max_title_len);
-                for (i, &ch) in self.title.as_bytes()[..title_len].iter().enumerate() {
-                    buf.set_cell(title_x + i, area.y, Cell::new(ch, tc, bg));
+            buf.set_cell(area.x + area.w - 1, area.y, Cell::new(b'+', bc, bg));
+            // Title
+            if self.title_len > 0 && area.w > 4 {
+                let tx = area.x + 3;
+                let max_len = area.w.saturating_sub(6).min(self.title_len);
+                for i in 0..max_len {
+                    buf.set_cell(tx + i, area.y, Cell::new(self.title[i], tc, bg));
                 }
             }
         }
 
-        // Bottom border
+        // Bottom
         if self.borders.contains(Borders::BOTTOM) {
-            buf.set_cell(area.x, area.y + h - 1, Cell::new(b'+', bc, bg));
-            for x in (area.x + 1)..(area.x + w - 1) {
-                buf.set_cell(x, area.y + h - 1, Cell::new(b'-', bc, bg));
+            buf.set_cell(area.x, area.y + area.h - 1, Cell::new(b'+', bc, bg));
+            for x in (area.x + 1)..(area.x + area.w - 1) {
+                buf.set_cell(x, area.y + area.h - 1, Cell::new(b'-', bc, bg));
             }
-            buf.set_cell(area.x + w - 1, area.y + h - 1, Cell::new(b'+', bc, bg));
+            buf.set_cell(area.x + area.w - 1, area.y + area.h - 1, Cell::new(b'+', bc, bg));
         }
 
-        // Left border
+        // Left
         if self.borders.contains(Borders::LEFT) {
-            for y in (area.y + 1)..(area.y + h - 1) {
+            for y in (area.y + 1)..(area.y + area.h - 1) {
                 buf.set_cell(area.x, y, Cell::new(b'|', bc, bg));
             }
         }
 
-        // Right border
+        // Right
         if self.borders.contains(Borders::RIGHT) {
-            for y in (area.y + 1)..(area.y + h - 1) {
-                buf.set_cell(area.x + w - 1, y, Cell::new(b'|', bc, bg));
+            for y in (area.y + 1)..(area.y + area.h - 1) {
+                buf.set_cell(area.x + area.w - 1, y, Cell::new(b'|', bc, bg));
             }
         }
 
-        // Return inner area
-        let has_top = self.borders.contains(Borders::TOP) as usize;
-        let has_bottom = self.borders.contains(Borders::BOTTOM) as usize;
-        let has_left = self.borders.contains(Borders::LEFT) as usize;
-        let has_right = self.borders.contains(Borders::RIGHT) as usize;
+        let tl = self.borders.contains(Borders::TOP) as usize;
+        let bl = self.borders.contains(Borders::BOTTOM) as usize;
+        let ll = self.borders.contains(Borders::LEFT) as usize;
+        let rl = self.borders.contains(Borders::RIGHT) as usize;
 
-        Rect::new(
-            area.x + has_left,
-            area.y + has_top,
-            area.w.saturating_sub(has_left + has_right),
-            area.h.saturating_sub(has_top + has_bottom),
-        )
-    }
-}
-
-/// Draw a horizontal line in the buffer
-pub fn hline(buf: &mut Buffer, x: usize, y: usize, w: usize, ch: u8, color: Color) {
-    let bg = Color::rgb(17, 17, 17);
-    for i in 0..w {
-        buf.set_cell(x + i, y, Cell::new(ch, color, bg));
-    }
-}
-
-/// Draw a vertical line in the buffer
-pub fn vline(buf: &mut Buffer, x: usize, y: usize, h: usize, ch: u8, color: Color) {
-    let bg = Color::rgb(17, 17, 17);
-    for i in 0..h {
-        buf.set_cell(x, y + i, Cell::new(ch, color, bg));
+        Rect::new(area.x + ll, area.y + tl, area.w.saturating_sub(ll + rl), area.h.saturating_sub(tl + bl))
     }
 }
