@@ -169,6 +169,29 @@ impl Buffer {
     /// Flush the entire buffer to VGA framebuffer (ignoring dirty tracking).
     pub fn flush_full(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+
+        // Clear FULL framebuffer to background color (covers area beyond buffer cells)
+        let fb = unsafe { crate::kernel::gpu::display::FB_BASE };
+        let stride = unsafe { crate::kernel::gpu::display::FB_STRIDE } as usize;
+        let bpp = unsafe { crate::kernel::gpu::display::FB_BPP } as usize;
+        let fb_w = unsafe { crate::kernel::gpu::display::FB_WIDTH };
+        let fb_h = unsafe { crate::kernel::gpu::display::FB_HEIGHT };
+        if fb != 0 && stride != 0 && bpp != 0 {
+            let bg = self.cells[0].bg; // Use first cell's background
+            for y in 0..fb_h as usize {
+                for x in 0..fb_w as usize {
+                    let off = y * stride + x * bpp;
+                    unsafe {
+                        let p = (fb + off) as *mut u8;
+                        core::ptr::write_volatile(p, bg.b);
+                        core::ptr::write_volatile(p.add(1), bg.g);
+                        core::ptr::write_volatile(p.add(2), bg.r);
+                        if bpp >= 4 { core::ptr::write_volatile(p.add(3), 0xFF); }
+                    }
+                }
+            }
+        }
+
         // Mark all rows dirty
         for i in 0..self.height {
             self.dirty_rows[i] = 0xFF;
