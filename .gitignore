@@ -26,6 +26,23 @@ ankh.iso
 /user_test.asm
 /test_bss.s
 /test_shell.o
+/0
+/%TEMP%rustup-init.sh
+/boot32_compile.c
+/boot32_gcc.o
+/boot32_win.o
+/bootloader.c
+/bootloader_min.c
+/hello_user.o
+/user_shell.o
+/user_test_elf.b64
+/grub_debug.cfg
+/grub_test.cfg
+/grub_wsl.cfg
+/oh-my-openagent.json
+/oh-my-opencode.jsonc
+/opencode.json
+/opencode.jsonc
 
 # ---- Screenshots / test captures ----
 *.ppm
