@@ -247,7 +247,8 @@ impl VirtualMemoryManager {
                 PteFlags::PRESENT | PteFlags::WRITABLE,
             ));
 
-	            // Create 2MB huge pages for first 64MB (covers kernel + alloc_phys_page at 32MB)
+	            // Create 2MB huge pages for first 1GB (covers kernel + alloc_phys_page at 32MB
+	            // + ACPI/BIOS tables which can live anywhere in low memory, e.g. RSDT at 0xFFE2335)
 	            // W^X enforcement: kernel code lives in the first 2MB (0x100000 entry).
 	            // PD[0] must be executable (kernel .text), so no NO_EXECUTE.
 	            // PD[1+] are data/heap and must NOT be executable.
@@ -255,7 +256,7 @@ impl VirtualMemoryManager {
 	                0 * 0x200000,
 	                PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE,
 	            ));
-	            for i in 1..32 {
+	            for i in 1..512 {
 	                pd_ref.entry(i).write(PageTableEntry::new(
 	                    i * 0x200000,
 	                    PteFlags::PRESENT | PteFlags::WRITABLE | PteFlags::HUGE_PAGE | PteFlags::NO_EXECUTE,
