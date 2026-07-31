@@ -74,7 +74,7 @@ impl Buffer {
     pub fn new(width: usize, height: usize) -> Self {
         let cell = Cell::SPACE;
         Buffer {
-            width,
+            width: width.min(80),
             height: height.min(30),
             cells: [cell; 80 * 30],
             prev: [Cell::SPACE; 80 * 30],
@@ -170,14 +170,33 @@ impl Buffer {
     pub fn flush_full(&mut self) {
         self.generation = self.generation.wrapping_add(1);
 
-        // Clear FULL framebuffer to background color (covers area beyond buffer cells)
         let fb = unsafe { crate::kernel::gpu::display::FB_BASE };
         let stride = unsafe { crate::kernel::gpu::display::FB_STRIDE } as usize;
         let bpp = unsafe { crate::kernel::gpu::display::FB_BPP } as usize;
+
+        // VGA text mode path (bpp=2, stride=160, fb=0xB8000)
+        if bpp == 2 && fb >= 0xB8000 && fb < 0xC0000 {
+            for row in 0..self.height.min(25) {
+                for col in 0..self.width.min(80) {
+                    let i = self.idx(col, row);
+                    let cell = self.cells[i];
+                    let offset = (row * 80 + col) * 2;
+                    unsafe {
+                        core::ptr::write_volatile((fb + offset) as *mut u8, cell.ch);
+                        let attr = (rgb_to_vga3(cell.bg) << 4) | rgb_to_vga3(cell.fg);
+                        core::ptr::write_volatile((fb + offset + 1) as *mut u8, attr);
+                    }
+                    self.prev[i] = cell;
+                }
+            }
+            return;
+        }
+
+        // Pixel framebuffer path (VESA/etc)
         let fb_w = unsafe { crate::kernel::gpu::display::FB_WIDTH };
         let fb_h = unsafe { crate::kernel::gpu::display::FB_HEIGHT };
-        if fb != 0 && stride != 0 && bpp != 0 {
-            let bg = self.cells[0].bg; // Use first cell's background
+        if fb != 0 && stride != 0 && bpp >= 3 {
+            let bg = self.cells[0].bg;
             for y in 0..fb_h as usize {
                 for x in 0..fb_w as usize {
                     let off = y * stride + x * bpp;
@@ -209,6 +228,28 @@ impl Buffer {
         let bpp = unsafe { crate::kernel::gpu::display::FB_BPP } as usize;
         if fb == 0 || stride == 0 || bpp == 0 { return; }
 
+        // VGA text mode path
+        if bpp == 2 && fb >= 0xB8000 && fb < 0xC0000 {
+            for row in 0..self.height.min(25) {
+                if self.dirty_rows[row] == 0 { continue; }
+                for col in 0..self.width.min(80) {
+                    let i = self.idx(col, row);
+                    let cell = self.cells[i];
+                    if cell.content_eq(&self.prev[i]) { continue; }
+                    let offset = (row * 80 + col) * 2;
+                    unsafe {
+                        core::ptr::write_volatile((fb + offset) as *mut u8, cell.ch);
+                        let attr = (rgb_to_vga3(cell.bg) << 4) | rgb_to_vga3(cell.fg);
+                        core::ptr::write_volatile((fb + offset + 1) as *mut u8, attr);
+                    }
+                    self.prev[i] = cell;
+                }
+                self.dirty_rows[row] = 0;
+                self.dirty_counts[row] = 0;
+            }
+            return;
+        }
+
         use crate::kernel::gpu::font;
 
         self.generation = self.generation.wrapping_add(1);
@@ -235,10 +276,19 @@ impl Buffer {
                     let px_x = col * 8;
                     let py_y = row * 16;
 
+                    let fb_w = unsafe { crate::kernel::gpu::display::FB_WIDTH } as usize;
+                    let fb_h = unsafe { crate::kernel::gpu::display::FB_HEIGHT } as usize;
+                    let fb_size = fb_h * stride;
+
                     // Background fill
                     for dy in 0..16usize {
+                        let abs_y = py_y + dy;
+                        if abs_y >= fb_h { continue; }
                         for dx in 0..8usize {
-                            let off = (py_y + dy) * stride + (px_x + dx) * bpp;
+                            let abs_x = px_x + dx;
+                            if abs_x >= fb_w { continue; }
+                            let off = abs_y * stride + abs_x * bpp;
+                            if off + bpp > fb_size { continue; }
                             unsafe {
                                 let p = (fb + off) as *mut u8;
                                 core::ptr::write_volatile(p, cell.bg.b);
@@ -253,11 +303,16 @@ impl Buffer {
                     if cell.ch != b' ' {
                         let glyph = &font::FONT_8X16[(cell.ch as usize) & 127];
                         for gy in 0..16usize {
+                            let abs_y = py_y + gy;
+                            if abs_y >= fb_h { continue; }
                             let bits = glyph[gy];
                             if bits == 0 { continue; }
                             for bit in 0..8usize {
                                 if bits & (0x80 >> bit) != 0 {
-                                    let off = (py_y + gy) * stride + (px_x + bit) * bpp;
+                                    let abs_x = px_x + bit;
+                                    if abs_x >= fb_w { continue; }
+                                    let off = abs_y * stride + abs_x * bpp;
+                                    if off + bpp > fb_size { continue; }
                                     unsafe {
                                         let p = (fb + off) as *mut u8;
                                         core::ptr::write_volatile(p, cell.fg.b);
@@ -309,4 +364,13 @@ fn blend(dst: u8, src: u8, alpha: u8) -> u8 {
     let s = src as u16;
     let a = alpha as u16;
     ((d * (256 - a) + s * a) / 256) as u8
+}
+
+/// Map RGB color to nearest VGA 16-color palette index (3-bit: R|G<<1|B<<2)
+#[inline]
+fn rgb_to_vga3(c: crate::kernel::gpu::color::Color) -> u8 {
+    let r = if c.r > 85 { 1 } else { 0 };
+    let g = if c.g > 85 { 1 } else { 0 };
+    let b = if c.b > 85 { 1 } else { 0 };
+    r | (g << 1) | (b << 2)
 }

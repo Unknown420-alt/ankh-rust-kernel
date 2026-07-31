@@ -3,6 +3,131 @@
 
 use crate::kernel::scheduler::TaskContext;
 
+// ── SMAP/SMEP constants ──────────────────────────────────────────────
+/// EFLAGS bit 18: AC (Alignment Check) — controls SMAP bypass in supervisor mode.
+/// When CR4.SMAP=1: AC=1 allows supervisor access to user pages, AC=0 denies it.
+pub const EFLAGS_AC: u64 = 1 << 18;
+
+/// IA32_EFER MSR address (0xC0000080).
+pub const IA32_EFER_MSR: u32 = 0xC0000080;
+/// IA32_EFER bit 11: NXE (No-Execute Enable) on all x86_64.
+/// On some AMD documentation this bit position is also referenced in SMEP context.
+pub const IA32_EFER_SMEP: u64 = 1 << 11;
+/// IA32_EFER bit 12: reserved on Intel; conceptual SMAP alias on some AMD docs.
+pub const IA32_EFER_SMAP: u64 = 1 << 12;
+
+/// Maximum copy size for copy_from_user/copy_to_user to prevent large copies.
+const USER_COPY_MAX: usize = 0x10000; // 64 KiB
+
+/// TaskContext.fpu_state must be at a 16-byte aligned offset for fxsave/fxrstor.
+/// The struct is #[repr(C, align(16))] and fpu_state is at offset 144 (= 9×16),
+/// which satisfies the alignment requirement.
+const _: () = assert!(core::mem::offset_of!(TaskContext, fpu_state) % 16 == 0);
+
+/// Read the current RFLAGS.AC flag state.
+#[inline]
+fn ac_flag_is_set() -> bool {
+    let rflags: u64;
+    unsafe {
+        core::arch::asm!(
+            "pushfq",
+            "pop {0}",
+            out(reg) rflags,
+            options(nostack, preserves_flags)
+        );
+    }
+    (rflags & EFLAGS_AC) != 0
+}
+
+/// Assert that the AC flag is cleared (SMAP protection active).
+/// Panics if AC is set, meaning kernel is about to access user memory without
+/// an explicit SMAP bypass window.
+#[inline]
+pub fn assert_ac_cleared() {
+    if ac_flag_is_set() {
+        panic!("AC flag is set — kernel accessing user memory without explicit SMAP bypass");
+    }
+}
+
+/// Safely copy bytes from userspace into a kernel buffer.
+///
+/// 1. Validates the user pointer range via `validate_user_ptr`.
+/// 2. Temporarily ensures SMAP bypass (STAC) if not already active.
+/// 3. Copies with `rep movsb` (bounded to `USER_COPY_MAX` bytes).
+/// 4. Restores the prior AC state.
+///
+/// Returns `Ok(())` on success or `Err(())` on invalid pointer.
+#[inline]
+pub fn copy_from_user(dst: &mut [u8], src: *const u8, len: usize) -> Result<(), ()> {
+    if len == 0 {
+        return Ok(());
+    }
+    if len > USER_COPY_MAX || len > dst.len() {
+        return Err(());
+    }
+    if !crate::kernel::syscall::validate_user_ptr(src, len) {
+        return Err(());
+    }
+    unsafe {
+        let ac_was_set = ac_flag_is_set();
+        if !ac_was_set {
+            core::arch::asm!("stac");
+        }
+        // Use rep movsb for efficient copy — RCX = count, RSI = src, RDI = dst
+        core::arch::asm!(
+            "rep movsb",
+            inout("rcx") len => _,
+            inout("rsi") src => _,
+            inout("rdi") dst.as_mut_ptr() => _,
+            clobber_abi("C"),
+            options(nostack),
+        );
+        if !ac_was_set {
+            core::arch::asm!("clac");
+        }
+    }
+    Ok(())
+}
+
+/// Safely copy bytes from a kernel buffer into userspace.
+///
+/// 1. Validates the user pointer range via `validate_user_ptr_mut`.
+/// 2. Temporarily ensures SMAP bypass (STAC) if not already active.
+/// 3. Copies with `rep movsb` (bounded to `USER_COPY_MAX` bytes).
+/// 4. Restores the prior AC state.
+///
+/// Returns `Ok(())` on success or `Err(())` on invalid pointer.
+#[inline]
+pub fn copy_to_user(dst: *mut u8, src: &[u8], len: usize) -> Result<(), ()> {
+    if len == 0 {
+        return Ok(());
+    }
+    if len > USER_COPY_MAX || len > src.len() {
+        return Err(());
+    }
+    if !crate::kernel::syscall::validate_user_ptr_mut(dst, len) {
+        return Err(());
+    }
+    unsafe {
+        let ac_was_set = ac_flag_is_set();
+        if !ac_was_set {
+            core::arch::asm!("stac");
+        }
+        core::arch::asm!(
+            "rep movsb",
+            inout("rcx") len => _,
+            inout("rsi") src.as_ptr() => _,
+            inout("rdi") dst => _,
+            clobber_abi("C"),
+            options(nostack),
+        );
+        if !ac_was_set {
+            core::arch::asm!("clac");
+        }
+    }
+    Ok(())
+}
+
 /// User context saved during syscall.
 ///
 /// Layout matches the stack after 15 register pushes in `syscall_entry()`:
@@ -84,6 +209,22 @@ pub unsafe extern "C" fn syscall_entry() {
     // Read the current task's kernel stack (set by scheduler on context switch)
     let kernel_sp = crate::kernel::scheduler::CURRENT_KSTACK as u64;
 
+    // Stack overflow sentinel check: the scheduler places 0xDEADBEEF at the bottom
+    // of each kernel stack during task creation. If the sentinel is overwritten,
+    // the kernel stack grew past its allocation and we must halt before corrupting
+    // adjacent memory. KSTACK_SIZE must match the scheduler's kernel stack size.
+    const KSTACK_SIZE: usize = 0x4000;
+    const KSTACK_SENTINEL: u64 = 0xDEADBEEF;
+    // Guard: only check when CURRENT_KSTACK is populated (post-context-switch).
+    // Before first switch, CURRENT_KSTACK is 0 and the check would underflow.
+    if kernel_sp as usize >= KSTACK_SIZE {
+        assert_eq!(
+            unsafe { *((kernel_sp as usize - KSTACK_SIZE) as *const u64) },
+            KSTACK_SENTINEL,
+            "kernel stack overflow detected"
+        );
+    }
+
     core::arch::asm!(
         // ── Syscall entry register state ──────────────────────────────
         // RAX = syscall number
@@ -122,10 +263,18 @@ pub unsafe extern "C" fn syscall_entry() {
         "mov ds, ax",
         "mov es, ax",
 
-        // ── Re-enable interrupts (syscall cleared IF via FMASK) ──────
-        // Without this, the kernel blocks forever on serial_read_buf
-        // because hardware interrupts (timer, keyboard, serial) can't fire.
-        "sti",
+	        // ── Re-enable interrupts (syscall cleared IF via FMASK) ──────
+	        // Without this, the kernel blocks forever on serial_read_buf
+	        // because hardware interrupts (timer, keyboard, serial) can't fire.
+	        "sti",
+	        // Enable SMAP bypass (STAC) for supervisor access to user pages.
+	        // CR4.SMAP=1 blocks all supervisor-mode reads/writes to user-mapped
+	        // pages, which would #GP every time a syscall dereferences a user
+	        // buffer (do_read, do_write, do_execve, etc.). We intentionally scope
+	        // the bypass to the entire syscall handler — per-access wrapping
+	        // would need to touch every dereference site. CLAC restores the
+	        // protection before returning to user mode.
+	        "stac",
 
         // ── Remap args from Linux syscall ABI to C ABI ────────────────
         // User: RAX=syscall_num, RDI=arg1, RSI=arg2, RDX=arg3
@@ -152,7 +301,6 @@ pub unsafe extern "C" fn syscall_entry() {
         "pop rdi",
         "pop r8",
         "pop r9",
-        "add rsp, 8",                  // skip r10  (scratch, was used as temp)
         "pop r11",                     // R11  = user RFLAGS  ✓  (for sysret)
         "pop r12",
         "pop r13",
@@ -160,10 +308,11 @@ pub unsafe extern "C" fn syscall_entry() {
         "pop r15",
         "pop rsp",                     // RSP  = user stack    ✓  (allows signal delivery)
 
-        // ── Return to user mode ──────────────────────────────────────
-        // sysretq loads RIP from RCX, RFLAGS from R11 (both restored above)
-        // Clear IF before sysret — user RFLAGS (from R11) will restore it
-        "cli",
+	        // ── Return to user mode ──────────────────────────────────────
+	        // sysretq loads RIP from RCX, RFLAGS from R11 (both restored above)
+	        // Clear IF before sysret — user RFLAGS (from R11) will restore it
+	        "clac",   // re-enable SMAP: block supervisor access to user pages
+	        "cli",
         "sysretq",
 
         ksp = in(reg) kernel_sp,
@@ -263,7 +412,16 @@ pub unsafe extern "C" fn context_switch(
 ) {
     let is_user = !crate::kernel::scheduler::CURRENT_IS_KERNEL;
 
+    // Update TSS.RSP0 so the new task's kernel stack is used on ring 3→0 transitions
+    crate::arch::tss::update_rsp0(crate::kernel::scheduler::CURRENT_KSTACK as u64);
+
     core::arch::asm!(
+        // ── SMAP safety: clear AC before saving context ────────────────
+        // If we entered context_switch from a syscall handler, AC may be set
+        // (due to STAC at syscall_entry). We must clear it to prevent any
+        // speculative access to user pages during the save sequence.
+        "clac",
+
         // Save FPU state (non-destructive, does not affect flags)
         "fxsave [{fpu_old}]",
 
@@ -289,9 +447,6 @@ pub unsafe extern "C" fn context_switch(
         "add rax, {rsp_off}",
         "mov [rax], rsp",
 
-        // ── DIAGNOSTIC: increment switch counter ──
-        "inc qword ptr [{diag_switch_count}]",
-
         // Switch page tables
         "mov cr3, rdx",
 
@@ -299,11 +454,6 @@ pub unsafe extern "C" fn context_switch(
         "mov rax, rsi",
         "add rax, {rsp_off}",
         "mov rsp, [rax]",
-
-        // ── DIAGNOSTIC: record loaded RSP and peeked RIP ──
-        "mov qword ptr [{diag_loaded_rsp}], rsp",
-        "mov rax, [rsp + 120]",       // frame slot 15 = entry rip
-        "mov qword ptr [{diag_ret_rip}], rax",
 
         // Restore callee-saved registers
         "pop r15",
@@ -330,6 +480,14 @@ pub unsafe extern "C" fn context_switch(
         "je 2f",
 
         // User task: prepare sysretq
+        // Pop the entry address (frame[15]) into RCX = user RIP for sysretq
+        "pop rcx",
+        // ── SMAP bypass: re-enable STAC before returning to user mode ──
+        // If this task was preempted while in a syscall handler, AC was
+        // cleared above. Restore it so the resumed syscall can access user
+        // buffers. sysretq returns to ring 3 where SMAP does not apply.
+        "stac",
+        "mov r11, 0x202",
         "mov ax, 0x23",
         "mov ds, ax",
         "mov es, ax",
@@ -344,9 +502,6 @@ pub unsafe extern "C" fn context_switch(
         fpu_old = in(reg) ((old_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *mut u8,
         fpu_new = in(reg) ((new_context as *const u8).add(core::mem::offset_of!(TaskContext, fpu_state))) as *const u8,
         is_user_flag = in(reg) &is_user as *const bool,
-        diag_switch_count = in(reg) 0x502000usize as *mut u64,
-        diag_loaded_rsp = in(reg) 0x502008usize as *mut u64,
-        diag_ret_rip = in(reg) 0x502010usize as *mut u64,
         options(noreturn)
     );
 }
@@ -389,12 +544,22 @@ pub unsafe fn enter_user_mode(entry: usize, stack_top: usize, cr3: usize) -> ! {
         "push 0x1B",        // User code segment
         "push {entry}",      // User entry point
 
+        // Set argc=0 (RDI) and argv=NULL (RSI) for C ABI
+        "xor edi, edi",
+        "xor esi, esi",
+
         // Load user data segments (NOT SS — iretq handles that)
         "mov ax, 0x23",
         "mov ds, ax",
         "mov es, ax",
         "mov fs, ax",
         "mov gs, ax",
+
+        // ── SMAP safety: ensure AC is cleared before entering user mode ─
+        // In user mode, SMAP does not apply (user can access user pages).
+        // But before iretq we're still in ring 0 — CLAC ensures no
+        // supervisor-mode access to user pages after the transition.
+        "clac",
 
         // Return to user mode
         "iretq",

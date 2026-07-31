@@ -6,7 +6,7 @@
 .p2align 3
 .globl pvh_start
 pvh_start:
-    .long 5           # namesize (length of "Linux\0" = 5 + 1 null = 6, but aligned to 4)
+    .long 6           # namesize (length of "Linux\0" = 5 + 1 null = 6, but aligned to 4)
     .long 16          # descsz (entry 8 + flags 8 = 16)
     .long 0x200       # type (NT_X86_X86_84)
     .asciz "Linux"    # name

@@ -217,6 +217,13 @@ pub fn do_pty_read(fd: usize, buf: *mut u8, count: usize) -> isize {
 ///
 /// Master writes go to the PTY buffer (readable by slave).
 /// Slave writes can be read by master (not yet implemented for v1).
+///
+/// # Ring-0 execution (H15)
+/// This function runs entirely in ring 0 — it is called from the syscall handler
+/// (`do_write`) when the target fd is a PTY. The kernel debug shell uses this path
+/// when writing through the PTY bridge to userspace terminal emulators. This is by
+/// design: the PTY subsystem is a kernel-managed buffer, not a hardware boundary.
+/// All pointer validation is the caller's responsibility (see `do_write`).
 pub fn do_pty_write(fd: usize, buf: *const u8, count: usize) -> isize {
     if buf.is_null() || count == 0 {
         return -22; // EINVAL

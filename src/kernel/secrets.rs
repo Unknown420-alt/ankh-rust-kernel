@@ -5,7 +5,7 @@
 //! and can be granted access to other namespaces via delegated capabilities.
 //!
 //! Interface: Keys and values are null-terminated C strings (like do_open in syscall.rs).
-//! The `cap_id` parameter is a capability ID from the kernel capability table (0 = kernel auth).
+//! The `cap_id` parameter is a capability ID from the kernel capability table (0 = no capability, access denied).
 
 use crate::kernel::capability::{CAP_READ, CAP_WRITE, CAP_DELETE, CAP_CREATE};
 
@@ -238,9 +238,9 @@ fn check_access(slot: usize, cap_id: u64, required_rights: u8) -> bool {
             None => return false,
         };
 
-        // cap_id == 0 means kernel-initiated access (bootstrap)
+        // cap_id == 0 means no capability - deny access
         if cap_id == 0 {
-            return true;
+            return false;
         }
 
         // Try to look up the capability in the kernel cap table
@@ -438,16 +438,18 @@ pub fn do_secrets_set(
 
 /// Get a secret value.
 ///
-/// Syscall convention: `sys_secrets_get(cap_id, key_ptr, buf_ptr)`
+/// Syscall convention: `sys_secrets_get(cap_id, key_ptr, buf_ptr, buf_size)`
 /// - `cap_id`: capability ID for authorization
 /// - `key_ptr`: pointer to null-terminated key string
 /// - `buf_ptr`: pointer to output buffer for null-terminated value string
+/// - `buf_size`: size of the output buffer in bytes
 ///
 /// Returns: number of bytes written (including null terminator), or negative error
 pub fn do_secrets_get(
     cap_id: u64,
     key_ptr: *const u8,
     buf_ptr: *mut u8,
+    buf_size: usize,
 ) -> isize {
     // Validate parameters
     if buf_ptr.is_null() {
@@ -478,6 +480,10 @@ pub fn do_secrets_get(
     // Write value as null-terminated string to output buffer
     unsafe {
         let entry = SECRETS[slot].as_ref().unwrap();
+        // Validate buffer has enough space for value + null terminator
+        if buf_size < entry.value_len + 1 {
+            return SECRETS_ERR_INVAL;
+        }
         // Write value bytes (without null in the value buffer) followed by null terminator
         core::ptr::copy_nonoverlapping(entry.value.as_ptr(), buf_ptr, entry.value_len);
         // Add null terminator

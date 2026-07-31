@@ -189,7 +189,7 @@ impl SelfHealEngine {
                 } else if module.health_score <= THRESHOLD_WARN {
                     ModuleHealth::Degraded
                 } else {
-                    ModuleHealth::Degraded
+                    ModuleHealth::Healthy
                 };
 
                 // Auto-restore if backup CRC matches original

@@ -47,6 +47,7 @@ pub struct TerminalWidget {
 
 impl TerminalWidget {
     pub fn new(x: f32, y: f32, cols: usize, rows: usize) -> Self {
+        crate::kernel::io::early_print("[TERM] new() called\n");
         let mut tw = TerminalWidget {
             bounds: Rect::new(x, y, cols as f32 * CELL_W as f32, rows as f32 * CELL_H as f32),
             rows, cols,
@@ -169,8 +170,9 @@ impl TerminalWidget {
                 }
             }
         }
-        // Cursor highlight
-        if self.cursor_col < self.cols && self.cursor_row < self.rows {
+        // H52: Cursor highlight — skip if cursor is scrolled out of view
+        if self.cursor_col < self.cols && self.cursor_row >= self.scroll_offset
+            && self.cursor_row - self.scroll_offset < self.rows {
             let cy = self.cursor_row - self.scroll_offset;
             let offset = cy * 160 + self.cursor_col * 2;
             unsafe {

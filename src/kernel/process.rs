@@ -1,6 +1,6 @@
 //! Process Management for ANKH Kernel
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::kernel::ipc::SignalHandler;
 
 pub const MAX_PROCESSES: usize = 256;
@@ -63,6 +63,8 @@ pub struct Process {
     pub name: [u8; 64],
     // Capability table for this process - enables delegation
     pub cap_namespace_id: u32,
+    // Per-process capability bitmask for O(1) capability checks
+    pub caps: u8,
     // Physical address of this process's PML4 (page table root)
     // 0 means use kernel's default page tables
     pub pml4_phys: usize,
@@ -73,6 +75,9 @@ pub struct Process {
     // Saved user context for signal handler sigreturn
     pub signal_frame_rip: usize,
     pub signal_frame_rsp: usize,
+    // E2: Per-process sigreturn pending state (avoids global races)
+    pub sigreturn_pending_rip: usize,
+    pub sigreturn_pending_rsp: usize,
     // Scheduler task ID (-1 = no task)
     pub task_id: i32,
     // Child PIDs for reparenting
@@ -101,6 +106,7 @@ impl Process {
             name: [0u8; 64],
             // Each process gets its own capability namespace
             cap_namespace_id: pid,
+            caps: 0,
             // Default to kernel page tables (0 = use kernel PML4)
             pml4_phys: 0,
             // Signal handling initialised to defaults
@@ -109,6 +115,8 @@ impl Process {
             pending_signals: 0,
             signal_frame_rip: 0,
             signal_frame_rsp: 0,
+            sigreturn_pending_rip: 0,
+            sigreturn_pending_rsp: 0,
             task_id: -1,
             children: [0; 32],
             child_count: 0,
@@ -143,13 +151,13 @@ impl Process {
     }
 }
 
-pub static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+pub static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 pub static CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 pub static mut PROCESSES: [Option<Process>; MAX_PROCESSES] = [None; MAX_PROCESSES];
 
 pub fn create_process(name: &str) -> Option<u32> {
     unsafe {
-        let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
+        let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst) as u32;
         let parent_pid = CURRENT_PID.load(Ordering::SeqCst);
 
         for i in 0..MAX_PROCESSES {
@@ -326,20 +334,19 @@ pub unsafe extern "C" fn signal_check_frame(frame_ptr: *mut usize) {
     const RIP_SLOT: usize = 3;
     const RSP_SLOT: usize = 14;
 
-    // First, check for pending sigreturn restore
-    let saved_rip = crate::kernel::syscall::SIGRETURN_PENDING_RIP;
-    if saved_rip != 0 {
-        let saved_rsp = crate::kernel::syscall::SIGRETURN_PENDING_RSP;
-        crate::kernel::syscall::SIGRETURN_PENDING_RIP = 0;
-        crate::kernel::syscall::SIGRETURN_PENDING_RSP = 0;
-        *frame_ptr.add(RIP_SLOT) = saved_rip;
-        *frame_ptr.add(RSP_SLOT) = saved_rsp;
-        return;
-    }
-
     // Check pending signals for current process
     let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
     if let Some(p) = get_process_mut(current_pid) {
+        // E2: Per-process sigreturn restore instead of global state
+        let saved_rip = p.sigreturn_pending_rip;
+        if saved_rip != 0 {
+            let saved_rsp = p.sigreturn_pending_rsp;
+            p.sigreturn_pending_rip = 0;
+            p.sigreturn_pending_rsp = 0;
+            *frame_ptr.add(RIP_SLOT) = saved_rip;
+            *frame_ptr.add(RSP_SLOT) = saved_rsp;
+            return;
+        }
         let pending = p.pending_signals & !p.signal_mask;
         if pending == 0 {
             return;
@@ -357,6 +364,13 @@ pub unsafe extern "C" fn signal_check_frame(frame_ptr: *mut usize) {
                     let user_rip = *frame_ptr.add(RIP_SLOT);
                     let user_rsp = *frame_ptr.add(RSP_SLOT);
 
+                    // D9: Validate RSP does not underflow (wrapping_sub would wrap to kernel space)
+                    const FRAME_SIZE: usize = 48;
+                    if user_rsp < FRAME_SIZE || user_rsp - FRAME_SIZE < 0x8000000 {
+                        // Invalid RSP - can't deliver signal, terminate process
+                        p.set_state(ProcessState::Zombie);
+                        return;
+                    }
                     // Build signal frame at user_rsp - sigframe_size
                     // Layout (growing down from user_rsp):
                     //   [user_rsp - 48 .. user_rsp - 40] sig_num + pad
@@ -366,8 +380,7 @@ pub unsafe extern "C" fn signal_check_frame(frame_ptr: *mut usize) {
                     //   [user_rsp - 17]                  pad (1 byte, aligns return_addr)
                     //   [user_rsp - 16 .. user_rsp - 8]  return_addr (= addr of trampoline)
                     //   [user_rsp - 8]                   ← handler RSP (16-byte aligned)
-                    const FRAME_SIZE: usize = 48;
-                    let base = user_rsp.wrapping_sub(FRAME_SIZE);
+                    let base = user_rsp - FRAME_SIZE;
                     let tramp_addr = base.wrapping_add(24);
 
                     // Save original context for sigreturn
@@ -489,11 +502,42 @@ pub fn cleanup_process(pid: u32) {
             }
         }
     }
+    // Clear pml4_phys to prevent dangling pointer reference after cleanup
+    if let Some(p) = get_process_mut(pid) {
+        p.pml4_phys = 0;
+    }
 
-    // 3. Close all open file descriptors
+    // 3. Close file descriptors for this process
+    if let Some(p) = get_process_mut(pid) {
+        // Close all per-process FDs
+        p.fd_table.close_all();
+    }
+}
+
+/// Reap zombie processes whose parent is PID 1 (init).
+/// Should be called periodically to prevent zombie accumulation.
+/// Mirrors the POSIX init-as-reaper pattern.
+pub fn reap_orphans() {
     unsafe {
-        for i in 0..crate::kernel::syscall::MAX_OPEN_FILES {
-            crate::kernel::syscall::OPEN_FILES[i] = None;
+        let mut any = false;
+        for i in 0..MAX_PROCESSES {
+            let state = PROCESSES[i].as_ref().map(|p| (p.state, p.ppid, p.task_id));
+            let reap = match state {
+                Some((ProcessState::Zombie, ppid, _)) if ppid == 1 => true,
+                _ => false,
+            };
+            if reap {
+                if let Some((_, _, tid)) = state {
+                    if tid >= 0 {
+                        crate::kernel::scheduler::SCHEDULER.cleanup_task(tid as usize);
+                    }
+                }
+                PROCESSES[i] = None;
+                any = true;
+            }
+        }
+        if any {
+            crate::kernel::io::early_print("[REAPER] Reclaimed orphaned zombies\n");
         }
     }
 }
@@ -505,6 +549,16 @@ pub fn init() {
         CURRENT_PID.store(pid, Ordering::SeqCst);
         if let Some(p) = get_process_mut(pid) {
             p.state = ProcessState::Running;
+            // PID 1 (init) gets full capabilities for system bootstrapping
+            p.caps = crate::kernel::capability::CAP_ALL;
+        }
+        // Allocate PID 1's capabilities in the CapTable so CapTable-based
+        // enforcement and the bitmask stay consistent.
+        unsafe {
+            crate::kernel::capability::KERNEL_CAP_TABLE.allocate(
+                crate::kernel::capability::CAP_ALL,
+                pid as u64,
+            );
         }
     }
     early_print("[OK] Process management initialized\n");

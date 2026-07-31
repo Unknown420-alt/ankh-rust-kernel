@@ -135,7 +135,7 @@ impl Default for Gdt {
 }
 
 /// Global GDT instance
-static mut GDT: Gdt = Gdt::new();
+pub static mut GDT: Gdt = Gdt::new();
 
 /// Initialize and load the GDT
 pub fn init() {
@@ -169,7 +169,24 @@ pub fn init() {
 pub fn tss_install(base: u64, limit: u32) {
     unsafe {
         GDT.set_tss(base, limit);
+        // Reload GDT descriptor (lgdt) so the CPU sees the updated TSS entries.
+        // Without this, the TSS segment selector (0x28) points to stale data.
+        let desc = GDT.descriptor();
+        load_gdt(&desc);
         load_tss();
+
+        // Far jump to flush GDT/segment cache after TSS load.
+        // Some CPUs cache the GDT internally and need a far jump to flush.
+        core::arch::asm!(
+            "pushq %rcx",
+            "leaq 1f(%rip), %rdx",
+            "pushq %rdx",
+            "lretq",
+            "1:",
+            in("cx") 0x08u64,
+            out("dx") _,
+            options(att_syntax)
+        );
     }
 }
 

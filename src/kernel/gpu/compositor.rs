@@ -38,6 +38,9 @@ struct LayerEntry {
     dirty: bool,
 }
 
+/// Global z-order counter for auto-assigning unique z values.
+static mut NEXT_Z: i32 = 0;
+
 impl Layer {
     pub fn solid(id: u32, z: i32, x: f32, y: f32, w: f32, h: f32, fill: Color) -> Self {
         Layer { id, z_order: z, visible: true, x, y, w, h, fill, border: None, corner_radius: 0.0 }
@@ -54,10 +57,19 @@ impl Compositor {
     }
 
     /// Add a layer. Returns its index.
+    /// If layer.z_order is 0, auto-assigns a unique increasing z to prevent z-collisions.
     pub fn add_layer(&mut self, layer: Layer) -> usize {
         if self.count >= MAX_LAYERS { return MAX_LAYERS; }
+        let mut l = layer;
+        // H3: Auto-assign unique z when z==0 to prevent insertion-sort instability.
+        // Two layers with the same z_order will flip ordering on every sort.
+        if l.z_order == 0 {
+            let next = unsafe { NEXT_Z };
+            unsafe { NEXT_Z = next.wrapping_add(1); }
+            l.z_order = next;
+        }
         let idx = self.count;
-        self.layers[idx] = LayerEntry { layer, dirty: true };
+        self.layers[idx] = LayerEntry { layer: l, dirty: true };
         self.count += 1;
         self.needs_redraw = true;
         idx
@@ -76,9 +88,26 @@ impl Compositor {
         }
     }
 
+    /// H51: Set layer visibility (used when closing windows to remove their compositor layer).
+    pub fn set_layer_visible(&mut self, idx: usize, visible: bool) {
+        if idx < MAX_LAYERS {
+            self.layers[idx].layer.visible = visible;
+            self.layers[idx].dirty = true;
+            self.needs_redraw = true;
+        }
+    }
+
     /// Render all visible layers to the double buffer's back buffer.
+    /// NOTE: In VGA text mode (VBE disabled), the compositor's pixel output
+    /// is not visible. Only call this when VBE/graphics mode is active.
     pub fn composite(&mut self, db: &mut DoubleBuffer) {
         if !self.needs_redraw { return; }
+        // H10: Skip compositing in VGA text mode — pixel framebuffer not visible.
+        // The VGA struct's `active` flag is only set when VBE mode is confirmed.
+        if unsafe { !super::vesa::VGA.active } {
+            self.needs_redraw = false;
+            return;
+        }
         self.needs_redraw = false;
 
         // Sort indices by z-order (simple insertion sort for small N)

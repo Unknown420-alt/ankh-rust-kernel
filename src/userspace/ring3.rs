@@ -64,6 +64,7 @@ pub fn ring3_shell_entry() {
             is_kernel: true,
             pid: 0,
             cr3: kernel_cr3,
+            stack_canary: 0,
         };
         crate::kernel::scheduler::SCHEDULER.spawn_with_id(task_id, task);
         early_print("[RING3] Task spawned\n");

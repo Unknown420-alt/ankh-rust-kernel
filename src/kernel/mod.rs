@@ -1,7 +1,10 @@
 //! ANKH Kernel Core
 
 pub mod agent;
+pub mod ahci;
 pub mod ai_security;
+pub mod blockdev;
+pub mod block_cache;
 pub mod ai_approval;
 pub mod ai_chat;
 pub mod ai_shell;
@@ -10,13 +13,17 @@ pub mod capability;
 pub mod device;
 pub mod disk;
 pub mod elf;
+pub mod fs;
 pub mod fd_table;
 pub mod gpu_cmd;
 pub mod gpu;
+pub mod tui;
 pub mod heap;
+pub mod http;
 pub mod intent;
 pub mod io;
 pub mod ipc;
+pub mod llm_client;
 pub mod memory;
 pub mod memory_tiers;
 pub mod model;
@@ -43,6 +50,22 @@ pub mod user;
 pub mod vec_search;
 pub mod vfs;
 pub mod virtio_net;
+pub mod aslr;
+pub mod nx;
+pub mod audit;
+pub mod cfi;
+pub mod smp;
+pub mod acpi;
+pub mod spinlock;
+pub mod percpu;
+pub mod usb;
+pub mod sound;
+pub mod editor;
+pub mod debugger;
+pub mod buildsys;
+pub mod manpage;
+pub mod installer;
+pub mod perfcounters;
 
 pub mod task {
     pub use super::scheduler::{Task, TaskContext, TaskState};
@@ -63,18 +86,7 @@ pub mod time;
 
 
 
-pub mod driver {
-    pub trait Driver {
-        fn init(&mut self) -> bool;
-        fn name(&self) -> &str;
-    }
-
-    pub struct DriverManager;
-
-    impl DriverManager {
-        pub fn init() {}
-    }
-}
+pub mod driver;
 
 pub mod debug {
     pub fn print(args: &str) {
@@ -93,4 +105,6 @@ pub mod debug {
 pub fn init() {
     io::early_print("[OK] ANKH Kernel v0.1.0\n");
     io::early_print("    AI-Native Capability-Secure Microkernel\n");
+    // Initialize syscall FD table (stdin/stdout/stderr)
+    crate::kernel::syscall::init();
 }

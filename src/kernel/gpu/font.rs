@@ -158,13 +158,14 @@ pub fn draw_glyph(fb: &mut Framebuffer, ch: u8, px: u32, py: u32, fg: Color, bg:
 /// Render a string of characters to a framebuffer.
 pub fn draw_string(fb: &mut Framebuffer, s: &str, px: u32, py: u32, fg: Color, bg: Color) {
     let mut x = px;
+    let mut y = py;
     for &ch in s.as_bytes() {
         if ch == b'\n' {
             x = px;
-            // Note: caller should advance py by GLYPH_H
+            y += GLYPH_H;
             continue;
         }
-        draw_glyph(fb, ch, x, py, fg, bg);
+        draw_glyph(fb, ch, x, y, fg, bg);
         x += GLYPH_W;
     }
 }

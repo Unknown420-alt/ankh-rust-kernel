@@ -164,4 +164,48 @@ impl Completer {
         c.len = n;
         c
     }
+
+    /// AI-powered completion: sends context to LLM and parses suggestions.
+    /// Returns completions from AI response, or empty if LLM unavailable.
+    pub fn complete_ai(&self, line: &[u8], cursor: usize, results: &mut [Completion]) -> usize {
+        let word = self.word_at(line, cursor);
+        if word.is_empty() { return 0; }
+
+        // Build a prompt for the AI
+        let line_str = unsafe { core::str::from_utf8_unchecked(line) };
+        let prompt_start = if cursor < line.len() { cursor } else { line.len() };
+        let context = unsafe { core::str::from_utf8_unchecked(&line[..prompt_start]) };
+
+        let mut prompt_buf = [0u8; 512];
+        let mut pos = 0;
+        let prefix = b"Complete this shell command. Return ONLY the completion text, nothing else. Command so far: \"";
+        for &b in prefix { if pos < 511 { prompt_buf[pos] = b; pos += 1; } }
+        for &b in context.as_bytes() { if pos < 511 { prompt_buf[pos] = b; pos += 1; } }
+        let suffix = b"\"";
+        for &b in suffix { if pos < 511 { prompt_buf[pos] = b; pos += 1; } }
+        prompt_buf[pos] = 0;
+
+        let prompt = unsafe { core::str::from_utf8_unchecked(&prompt_buf[..pos]) };
+
+        // Send to LLM
+        let mut request = crate::kernel::llm_client::LlmRequest::new();
+        request.add_message(crate::kernel::ai_chat::MessageRole::System,
+            "You are a shell autocomplete engine. Return ONLY the completion text, no explanation.");
+        request.add_message(crate::kernel::ai_chat::MessageRole::User, prompt);
+        request.stream = false;
+
+        let response = crate::kernel::llm_client::complete(&request);
+
+        if response.success && response.content_len > 0 {
+            let ai_text = response.content_str().trim();
+            if !ai_text.is_empty() && ai_text.len() < 63 {
+                let mut count = 0;
+                results[count] = self.make_completion(ai_text.as_bytes(), 3); // 3 = AI suggestion
+                count += 1;
+                return count;
+            }
+        }
+
+        0
+    }
 }

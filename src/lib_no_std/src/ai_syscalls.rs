@@ -176,8 +176,10 @@ pub struct GpuStats {
     pub vram_used: u64,
     /// GPU utilisation percentage (0–100).
     pub utilization_pct: u8,
+    /// Padding to align command_queue_depth to 8 bytes
+    _pad: [u8; 7],
     /// Depth of the kernel command queue.
-    pub command_queue_depth: u32,
+    pub command_queue_depth: u64,
 }
 
 // ---------------------------------------------------------------------------

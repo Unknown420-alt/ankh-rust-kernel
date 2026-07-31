@@ -39,6 +39,14 @@ fn main() {
         .status().expect("WSL gcc failed");
     assert!(status.success(), "entry64.S compile failed");
 
+    // Compile SMP trampoline
+    let smp_src = to_wsl(&format!("{manifest_dir}/src/arch/boot/smp_entry.S"));
+    let smp_o = format!("{out_dir_wsl}/smp_entry.o");
+    let status = Command::new("wsl")
+        .args(["--", "gcc", "-c", "-x", "assembler", "-o", &smp_o, &smp_src])
+        .status().expect("WSL gcc failed");
+    assert!(status.success(), "smp_entry.S compile failed");
+
     // Compile ISR stubs
     let isr_src = to_wsl(&format!("{manifest_dir}/src/arch/isr_stubs.S"));
     let isr_o = format!("{out_dir_wsl}/isr_stubs.o");
@@ -65,5 +73,6 @@ fn main() {
     println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("boot32.o").to_str().unwrap());
     println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("entry64.o").to_str().unwrap());
     println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("isr_stubs.o").to_str().unwrap());
+    println!("cargo:rustc-link-arg={}", std::path::Path::new(&out_dir).join("smp_entry.o").to_str().unwrap());
     // user_shell.o not needed — included via include_bytes! in ring3.rs
 }

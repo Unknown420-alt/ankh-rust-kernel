@@ -78,6 +78,44 @@ _start32:
     movl    %eax, (pd_table + 24)
     movl    $0x00800083, %eax
     movl    %eax, (pd_table + 32)
+    movl    $0x00A00083, %eax
+    movl    %eax, (pd_table + 40)
+    movl    $0x00C00083, %eax
+    movl    %eax, (pd_table + 48)
+    movl    $0x00E00083, %eax
+    movl    %eax, (pd_table + 56)
+    movl    $0x01000083, %eax
+    movl    %eax, (pd_table + 64)
+    movl    $0x01200083, %eax
+    movl    %eax, (pd_table + 72)
+    movl    $0x01400083, %eax
+    movl    %eax, (pd_table + 80)
+    movl    $0x01600083, %eax
+    movl    %eax, (pd_table + 88)
+    movl    $0x01800083, %eax
+    movl    %eax, (pd_table + 96)
+    movl    $0x01A00083, %eax
+    movl    %eax, (pd_table + 104)
+    movl    $0x01C00083, %eax
+    movl    %eax, (pd_table + 112)
+    movl    $0x01E00083, %eax
+    movl    %eax, (pd_table + 120)
+
+    /*
+     * Map ACPI table region (~2GB / 0x7FE00000) and MMIO.
+     *
+     * PDPT[0] covers 0-1GB.  We need PDPT[1] to access addresses
+     * between 1GB and 2GB where QEMU places ACPI tables.
+     * Reuse the same pd_table — only entry 511 will be populated;
+     * the rest stay Not-Present (zeroed by BSS clear).
+     */
+    leal    pd_table, %eax
+    orl     $0x03, %eax
+    movl    %eax, (pdpt_table + 8)   /* PDPT[1] → pd_table */
+
+    /* PD[511] = 2MB page at 0x7FE00000 (covers QEMU ACPI tables) */
+    movl    $0x7FE00083, %eax
+    movl    %eax, (pd_table + 0xFF8)   /* 511 * 8 = 0xFF8 */
 
     leal    pml4_table, %eax
     movl    %eax, %cr3
@@ -135,7 +173,7 @@ gdtptr32:
 gdt32:
     .quad 0
     .quad 0x00AF9A000000FFFF
-    .quad 0x00AF92000000FFFF
+    .quad 0x00CF92000000FFFF
 gdt32_end:
 
 /* BSS */
@@ -143,7 +181,7 @@ gdt32_end:
 .align 16
 .globl stack
 stack:
-    .skip 32768
+    .skip 262144
 .globl stack_top
 stack_top:
 .globl __stack_end

@@ -32,6 +32,17 @@ pub mod vga {
             }
             self.x = 0;
             self.y = 0;
+            self.sync_hardware_cursor();
+        }
+
+        fn sync_hardware_cursor(&self) {
+            let pos = self.y * WIDTH + self.x;
+            unsafe {
+                core::arch::asm!("out dx, al", in("dx") 0x3D4u16, in("al") 0x0Eu8);
+                core::arch::asm!("out dx, al", in("dx") 0x3D5u16, in("al") (pos >> 8) as u8);
+                core::arch::asm!("out dx, al", in("dx") 0x3D4u16, in("al") 0x0Fu8);
+                core::arch::asm!("out dx, al", in("dx") 0x3D5u16, in("al") (pos & 0xFF) as u8);
+            }
         }
 
         pub fn put(&mut self, c: char) {
@@ -66,9 +77,14 @@ pub mod vga {
         }
 
         pub fn write(&mut self, s: &str) {
+            const MAX_CHARS: usize = 80 * 25;
+            let mut count: usize = 0;
             for c in s.chars() {
+                if count >= MAX_CHARS { break; }
+                count += 1;
                 self.put(c);
             }
+            self.sync_hardware_cursor();
         }
 
         fn newline(&mut self) {

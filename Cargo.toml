@@ -7,12 +7,14 @@ description = "ANKH - AI-Native Capability-Secure Microkernel"
 
 [dependencies]
 raw-cpuid = { version = "10.7", default-features = false }
+libm = { version = "0.2", default-features = false }
 
 [features]
 default = []
+test_mode = []
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 debug = false

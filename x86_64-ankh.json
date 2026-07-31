@@ -8,10 +8,12 @@
     "features": "-mmx,-sse,-sse2,+soft-float",
     "linker": "ld.lld",
     "llvm-target": "x86_64-unknown-none",
+    "code-model": "kernel",
     "max-atomic-width": 128,
     "panic-strategy": "abort",
     "pre-link-args": ["-m", "elf_x86_64"],
     "relocation-model": "static",
     "stack-probes": false,
+    "exec-stack": false,
     "target-pointer-width": "64"
 }

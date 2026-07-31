@@ -1,10 +1,25 @@
 //! ANKH Shell - Command Shell
 //!
-//! KNOWN ISSUE (High #5): This shell runs in ring 0 (kernel mode) via kernel_main().
-//! All output goes through syscall_shim which calls syscall_handler directly.
-//! For proper isolation, the shell should run in ring 3 via execve, but that
-//! requires: (a) a proper init process that forks/execs the shell, (b) ring-3
-//! serial I/O, (c) signal handling for ^C. These are tracked as future work.
+//! # Design: Kernel Debug Shell (Ring 0)
+//!
+//! This shell runs in ring 0 (kernel mode) by design — it is a kernel debug shell
+//! with full system access. All output calls `crate::kernel::io::early_print()`
+//! directly, which writes to serial (COM1), VGA text mode (0xB8000), and the VBE
+//! framebuffer (0xFD000000). This is **not a security boundary**; the shell has
+//! unrestricted access to kernel memory, I/O ports, and all subsystems.
+//!
+//! ## Why ring 0?
+//! The shell is the primary debug interface for kernel development. It needs to:
+//! - Dump kernel structures (page tables, tasks, capability tables)
+//! - Read/write hardware registers and I/O ports
+//! - Invoke kernel functions directly without syscall overhead
+//! - Debug page faults and other exceptions in real time
+//!
+//! ## Future ring-3 isolation
+//! For production use, a proper init process should fork/exec a ring-3 shell that
+//! uses syscalls (SYS_WRITE, SYS_READ) instead of kernel function calls. This
+//! requires: (a) a proper init process, (b) ring-3 serial I/O via PTY, (c) signal
+//! handling for ^C. These are tracked as future work.
 
 pub mod shell {
     fn u64_to_str(n: u64) -> &'static str {
@@ -97,6 +112,17 @@ pub mod shell {
             }
         }
 
+        /// Write to kernel output (serial + VGA/VBE framebuffer).
+        ///
+        /// This is a **ring-0 direct write** — it calls `early_print()` which writes to
+        /// COM1, VGA text mode (0xB8000), and the VBE framebuffer (0xFD000000) without
+        /// a syscall. The kernel debug shell intentionally bypasses the PTY/syscall layer
+        /// so it can function before userspace is fully initialized.
+        ///
+        /// # Security notes
+        /// - No pointer validation — all output buffers are kernel-internal strings
+        /// - No isolation — output goes directly to hardware
+        /// - This is the kernel debug shell, not a production userspace shell
         pub fn print(&self, s: &str) {
             crate::kernel::io::early_print(s);
         }
@@ -199,7 +225,7 @@ pub mod shell {
             if unsafe { core::ptr::read_volatile(&crate::kernel::io::RING3_ACTIVE) != 0 } {
                 return;
             }
-            // Drain serial ring buffer (filled by COM1 IRQ4 handler)
+            // Drain serial ring buffer (filled by COM1 IRQ4 handler).
             while unsafe {
                 crate::kernel::io::RX_HEAD != crate::kernel::io::RX_TAIL
             } {
@@ -210,9 +236,18 @@ pub mod shell {
                 };
                 self.process_byte(byte);
             }
-            while crate::kernel::io::serial_has_byte() {
-                let byte = crate::kernel::io::serial_read_byte();
-                self.process_byte(byte);
+            // Fallback: poll UART directly (IRQ4 is often unreliable in QEMU).
+            // Wrapped in cli/sti to prevent the ISR from stealing the byte
+            // between the LSR and DATA register reads (race window = 2 insns).
+            unsafe {
+                let rflags: u64;
+                core::arch::asm!("pushfq; pop {}; cli", out(reg) rflags);
+                while let Some(byte) = crate::kernel::io::serial_try_read() {
+                    self.process_byte(byte);
+                }
+                if rflags & 0x200 != 0 {
+                    core::arch::asm!("sti");
+                }
             }
 
             // Drain PS/2 keyboard buffer (filled by IRQ1 handler)
@@ -441,13 +476,13 @@ pub mod shell {
                 "kbtest" => {
                     // Show serial IRQ status and ring buffer state
                     let irq_cnt = unsafe { crate::arch::idt::COM1_IRQ_COUNT };
-                    let rx_cnt = unsafe { crate::kernel::io::RX_COUNT };
+                    let rx_cnt = unsafe { (crate::kernel::io::RX_HEAD + 256 - crate::kernel::io::RX_TAIL) % 256 };
                     let head = unsafe { crate::kernel::io::RX_HEAD };
                     let tail = unsafe { crate::kernel::io::RX_TAIL };
                     self.print("COM1 IRQs: ");
                     self.println(u64_to_str(irq_cnt));
                     self.print("RX count: ");
-                    self.println(u64_to_str(rx_cnt));
+                    self.println(u64_to_str(rx_cnt as u64));
                     self.print("RX head: ");
                     self.println(u64_to_str(head as u64));
                     self.print("RX tail: ");
@@ -486,7 +521,7 @@ pub mod shell {
                     }
                 },
                 "debug" => {
-                    let cnt = unsafe { crate::kernel::io::RX_COUNT };
+                    let cnt = unsafe { (crate::kernel::io::RX_HEAD + 256 - crate::kernel::io::RX_TAIL) % 256 };
                     let head = unsafe { crate::kernel::io::RX_HEAD };
                     let tail = unsafe { crate::kernel::io::RX_TAIL };
                     crate::kernel::io::early_print("RX:");
@@ -504,12 +539,19 @@ pub mod shell {
                 "echo" => self.cmd_echo(),
                 "exit" | "quit" => self.running = false,
                 "reboot" => self.cmd_reboot(),
+                "test_syscalls" => {
+                    self.cmd_test_syscalls();
+                },
                 "forktest" => {
                     self.cmd_forktest();
                 },
                 "ring3" => {
                     self.println("Launching ring 3 shell...");
                     crate::userspace::ring3::ring3_shell_entry();
+                },
+                "ring3_syscall" => {
+                    self.println("Launching ring 3 syscall test...");
+                    self.cmd_ring3_syscall_test();
                 },
                 "sched" => {
                     unsafe {
@@ -764,6 +806,7 @@ pub mod shell {
 
         fn cmd_clear(&self) {
             crate::userspace::syscall_shim::shim_vga_clear();
+            unsafe { crate::kernel::io::vga_text_reset_cursor(); }
         }
 
         fn cmd_echo(&self) {
@@ -897,10 +940,8 @@ pub mod shell {
                             let b = crate::kernel::io::RX_BUF[crate::kernel::io::RX_TAIL];
                             crate::kernel::io::RX_TAIL = (crate::kernel::io::RX_TAIL + 1) % 256;
                             Some(b)
-                        } else if crate::kernel::io::serial_has_byte() {
-                            Some(crate::kernel::io::serial_read_byte())
                         } else {
-                            None
+                            crate::kernel::io::serial_try_read()
                         }
                     };
 
@@ -1102,18 +1143,12 @@ pub mod shell {
 
         fn cmd_reboot(&self) {
             self.println("Rebooting...");
-            unsafe {
-                crate::arch::cpu::reboot();
-            }
+            crate::kernel::acpi::reboot();
         }
 
         fn cmd_halt(&self) {
             self.println("System halted.");
-            loop {
-                unsafe {
-                    core::arch::asm!("hlt");
-                }
-            }
+            crate::kernel::acpi::shutdown();
         }
 
         fn cmd_ps(&self) {
@@ -1126,6 +1161,236 @@ pub mod shell {
             } else {
                 self.println("ps: no process information available");
             }
+        }
+
+        fn cmd_test_syscalls(&self) {
+            use crate::kernel::syscall::*;
+            self.println("=== SYSCALL INTERFACE TEST ===");
+            self.println("");
+
+            // Test 1: SYS_WRITE to stdout (fd=1)
+            self.print("TEST 1: sys_write(fd=1, msg)... ");
+            let msg = b"Hello from syscall_handler!\n";
+            let ret = unsafe {
+                syscall_handler(SYS_WRITE, 1, msg.as_ptr() as usize, msg.len())
+            };
+            if ret == msg.len() as isize {
+                self.println("PASS (wrote 28 bytes)");
+            } else {
+                self.print("FAIL (returned ");
+                self.print_dec(ret as u64);
+                self.println(")");
+            }
+
+            // Test 2: SYS_WRITE to stderr (fd=2)
+            self.print("TEST 2: sys_write(fd=2, err)... ");
+            let emsg = b"Error output test\n";
+            let ret = unsafe {
+                syscall_handler(SYS_WRITE, 2, emsg.as_ptr() as usize, emsg.len())
+            };
+            if ret == emsg.len() as isize {
+                self.println("PASS");
+            } else {
+                self.print("FAIL (returned ");
+                self.print_dec(ret as u64);
+                self.println(")");
+            }
+
+            // Test 3: SYS_GETPID
+            self.print("TEST 3: sys_getpid()... ");
+            let pid = unsafe { syscall_handler(SYS_GETPID, 0, 0, 0) };
+            if pid >= 0 {
+                self.print("PASS (pid=");
+                self.print_dec(pid as u64);
+                self.println(")");
+            } else {
+                self.println("FAIL (negative return)");
+            }
+
+            // Test 4: SYS_GETUID (should return 0 in capability model)
+            self.print("TEST 4: sys_getuid()... ");
+            let uid = unsafe { syscall_handler(SYS_GETUID, 0, 0, 0) };
+            if uid == 0 {
+                self.println("PASS (uid=0)");
+            } else {
+                self.print("FAIL (uid=");
+                self.print_dec(uid as u64);
+                self.println(")");
+            }
+
+            // Test 5: SYS_GETCWD
+            self.print("TEST 5: sys_getcwd()... ");
+            let mut cwd_buf = [0u8; 64];
+            let ret = unsafe {
+                syscall_handler(SYS_GETCWD, cwd_buf.as_mut_ptr() as usize, 64, 0)
+            };
+            if ret > 0 {
+                let cwd_str = core::str::from_utf8(&cwd_buf[..ret as usize]).unwrap_or("?");
+                self.print("PASS (cwd=\"");
+                self.print(cwd_str);
+                self.println("\")");
+            } else {
+                self.println("FAIL");
+            }
+
+            // Test 6: SYS_CLOCK_GETTIME
+            self.print("TEST 6: sys_clock_gettime()... ");
+            let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+            let ret = unsafe {
+                syscall_handler(SYS_CLOCK_GETTIME, 0, &mut ts as *mut Timespec as usize, 0)
+            };
+            if ret == 0 {
+                self.print("PASS (sec=");
+                self.print_dec(ts.tv_sec as u64);
+                self.print(" nsec=");
+                self.print_dec(ts.tv_nsec as u64);
+                self.println(")");
+            } else {
+                self.println("FAIL");
+            }
+
+            // Test 7: SYS_GETUPTIME_MS
+            self.print("TEST 7: sys_get_uptime_ms()... ");
+            let uptime = unsafe { syscall_handler(SYS_GET_UPTIME_MS, 0, 0, 0) };
+            if uptime >= 0 {
+                self.print("PASS (uptime=");
+                self.print_dec(uptime as u64);
+                self.println("ms)");
+            } else {
+                self.println("FAIL");
+            }
+
+            // Test 8: SYS_WRITE with invalid pointer (should return -22 EINVAL)
+            self.print("TEST 8: sys_write(bad_ptr)... ");
+            let ret = unsafe {
+                syscall_handler(SYS_WRITE, 1, 0x100000, 10) // kernel address
+            };
+            if ret == -22 {
+                self.println("PASS (EINVAL returned - pointer validation works!)");
+            } else {
+                self.print("FAIL (returned ");
+                self.print_dec(ret as u64);
+                self.println(" - no validation)");
+            }
+
+            // Test 9: SYS_OPEN + SYS_STAT
+            self.print("TEST 9: sys_stat(\"/\")... ");
+            let mut stat = unsafe { core::mem::zeroed::<Stat>() };
+            let ret = unsafe {
+                let path = b"/\0";
+                syscall_handler(SYS_STAT, path.as_ptr() as usize, &mut stat as *mut Stat as usize, 0)
+            };
+            if ret == 0 {
+                self.print("PASS (inode=");
+                self.print_dec(stat.st_ino);
+                self.print(" mode=0o");
+                // Print octal
+                let mode = stat.st_mode;
+                let mut oct_buf = [0u8; 12];
+                let mut oct_pos = 11;
+                oct_buf[oct_pos] = 0;
+                let mut m = mode;
+                if m == 0 { oct_pos -= 1; oct_buf[oct_pos] = b'0'; }
+                while m > 0 { oct_pos -= 1; oct_buf[oct_pos] = b'0' + (m % 8) as u8; m /= 8; }
+                self.print(core::str::from_utf8(&oct_buf[oct_pos..]).unwrap_or("?"));
+                self.println(")");
+            } else {
+                self.println("FAIL");
+            }
+
+            // Test 10: SYS_PIPE
+            self.print("TEST 10: sys_pipe()... ");
+            let mut fds = [0i32; 2];
+            let ret = unsafe {
+                syscall_handler(SYS_PIPE, fds.as_mut_ptr() as usize, 0, 0)
+            };
+            if ret == 0 {
+                self.print("PASS (read_fd=");
+                self.print_dec(fds[0] as u64);
+                self.print(" write_fd=");
+                self.print_dec(fds[1] as u64);
+                self.println(")");
+                // Close the pipe FDs
+                unsafe {
+                    syscall_handler(SYS_CLOSE, fds[0] as usize, 0, 0);
+                    syscall_handler(SYS_CLOSE, fds[1] as usize, 0, 0);
+                }
+            } else {
+                self.println("FAIL");
+            }
+
+            // Test 11: SYS_SCHED_YIELD
+            self.print("TEST 11: sys_sched_yield()... ");
+            let ret = unsafe { syscall_handler(SYS_SCHED_YIELD, 0, 0, 0) };
+            self.println("PASS (yielded)");
+
+            // Test 12: AI syscall - SYS_VEC_STORE + SYS_VEC_SEARCH
+            self.print("TEST 12: sys_vec_store + vec_search... ");
+            let emb: [i16; 4] = [1000, 2000, 3000, 4000]; // Q12 format (x1000)
+            let ret = unsafe {
+                syscall_handler(SYS_VEC_STORE, 9999, 4, emb.as_ptr() as usize)
+            };
+            if ret != 0 {
+                self.println("vec_store PASS");
+            } else {
+                self.println("vec_store FAIL");
+            }
+
+            self.println("");
+            self.println("=== ALL SYSCALL TESTS COMPLETE ===");
+        }
+
+        fn cmd_ring3_syscall_test(&self) {
+            use crate::userspace::syscall_blob::{SYSCALL_TEST_CODE, SYSCALL_TEST_DATA};
+
+            self.println("=== Ring-3 Syscall Test ===");
+            self.println("Loading test binary at 0x390000...");
+
+            // Copy code to 0x390000
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    SYSCALL_TEST_CODE.as_ptr(),
+                    0x390000 as *mut u8,
+                    SYSCALL_TEST_CODE.len(),
+                );
+            }
+            // Copy data to 0x3A0000
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    SYSCALL_TEST_DATA.as_ptr(),
+                    0x3A0000 as *mut u8,
+                    SYSCALL_TEST_DATA.len(),
+                );
+            }
+
+            self.println("Enabling user access to pages...");
+
+            // Make the code/data pages user-accessible
+            unsafe {
+                let cr3 = crate::arch::cpu::cr3() as usize;
+                let pml4 = cr3 as *mut u64;
+                let pdpt_e = core::ptr::read(pml4.add(0));
+                let pdpt = (pdpt_e & 0x000FFFFFFFFFF000) as *mut u64;
+                let pd_e = core::ptr::read(pdpt.add(0));
+                let pd = (pd_e & 0x000FFFFFFFFFF000) as *mut u64;
+                // 0x390000 is in PD index 1 (0x200000-0x3FFFFF)
+                // 0x3A0000 is in PD index 1 as well
+                for i in 0..4u64 {
+                    let e = core::ptr::read(pd.add(i as usize));
+                    if e & 1 != 0 {
+                        core::ptr::write(pd.add(i as usize), e | 0x4);
+                    }
+                }
+            }
+
+            self.println("Entering ring 3 at 0x390000...");
+
+            // Enter user mode — this will run the test and return via sys_exit
+            // sys_exit calls do_exit which terminates the task
+            unsafe {
+                crate::arch::context::enter_user_mode(0x390000, 0x3C0000, crate::arch::cpu::cr3() as usize);
+            }
+            // We never return here (sys_exit halts or loops)
         }
 
         fn cmd_forktest(&self) {

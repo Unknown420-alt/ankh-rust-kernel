@@ -57,6 +57,12 @@ SECTIONS
         *(.data.*)
     } :load
 
+    /* ── Multiboot2 header (must precede .bss — bootloader reads ELF headers,  ── */
+    /*     and .bss is zeroed, potentially corrupting header data)               */
+    .multiboot2 : ALIGN(4) {
+        *(.multiboot2)
+    } :load
+
     /* ── BSS (zeroed by boot32.S before use) ── */
     .bss : ALIGN(8) {
         __bss_start = .;
@@ -72,11 +78,6 @@ SECTIONS
     .pvh_note : ALIGN(4) {
         *(.pvh_note)
     } :note
-
-    /* ── Multiboot2 header ── */
-    .multiboot2 : ALIGN(4) {
-        *(.multiboot2)
-    } :load
 
     /* ── Strip everything that shifts layout ── */
     /DISCARD/ : {

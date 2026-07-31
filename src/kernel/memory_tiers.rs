@@ -33,6 +33,8 @@ const ACTIVATION_PCT: usize = 10;
 const MAX_WEIGHT_BLOCKS: usize = 32;
 /// Maximum number of tracked blocks in the KVCache tier.
 const MAX_KV_BLOCKS: usize = 2048;
+/// Maximum number of tracked allocations in the Activation tier for individual free support.
+const MAX_ACT_ALLOCS: usize = 128;
 
 /// Default alignment requirements.
 const WEIGHTS_ALIGN: usize = 2 * 1024 * 1024; // 2 MB
@@ -380,8 +382,11 @@ impl KVCacheTier {
             return None; // not full enough to bother evicting
         }
         // 3. Evict least-frequently-accessed blocks until we have space.
+        const MAX_EVICT_ITERATIONS: usize = 1000;
         let mut evicted = 0usize;
-        while evicted < size {
+        let mut iterations = 0usize;
+        while evicted < size && iterations < MAX_EVICT_ITERATIONS {
+            iterations += 1;
             let victim = self.find_eviction_victim();
             match victim {
                 Some(idx) => {
@@ -564,6 +569,11 @@ struct ActivationTier {
     end: usize,
     stats: TierStats,
     snapshot: usize,
+    /// Tracks active allocations (base, size) for individual free support.
+    allocs: [(usize, usize); MAX_ACT_ALLOCS],
+    alloc_count: usize,
+    /// Bytes freed via individual free() calls (not yet reclaimed by bump reset).
+    freed_bytes: usize,
 }
 
 impl ActivationTier {
@@ -575,6 +585,9 @@ impl ActivationTier {
             end: 0,
             stats: TierStats::zero("Activation"),
             snapshot: 0,
+            allocs: [(0, 0); MAX_ACT_ALLOCS],
+            alloc_count: 0,
+            freed_bytes: 0,
         }
     }
 
@@ -584,6 +597,8 @@ impl ActivationTier {
         self.bump = base;
         self.end = base + size;
         self.snapshot = base;
+        self.alloc_count = 0;
+        self.freed_bytes = 0;
         self.stats = TierStats {
             name: "Activation",
             total_size: size,
@@ -614,18 +629,44 @@ impl ActivationTier {
         if self.stats.used_size > self.stats.peak_used {
             self.stats.peak_used = self.stats.used_size;
         }
+        // Record allocation for individual free support
+        if self.alloc_count < MAX_ACT_ALLOCS {
+            self.allocs[self.alloc_count] = (alloc_base, size);
+            self.alloc_count += 1;
+        }
         Some((alloc_base, size))
     }
 
-    fn free(&mut self, _base: usize) -> bool {
-        self.stats.free_count += 1;
-        true
+    fn free(&mut self, base: usize) -> bool {
+        // Look up the allocation to get its size
+        let mut found_size = None;
+        for i in 0..self.alloc_count {
+            if self.allocs[i].0 == base {
+                found_size = Some(self.allocs[i].1);
+                // Remove from tracking by swapping with last
+                self.allocs[i] = self.allocs[self.alloc_count - 1];
+                self.alloc_count -= 1;
+                break;
+            }
+        }
+        if let Some(sz) = found_size {
+            self.stats.used_size = self.stats.used_size.saturating_sub(sz);
+            self.stats.free_size = self.size - self.stats.used_size;
+            self.stats.free_count += 1;
+            self.freed_bytes += sz;
+            true
+        } else {
+            self.stats.free_count += 1;
+            true
+        }
     }
 
     fn reset(&mut self) {
         self.bump = self.base;
         self.stats.used_size = 0;
         self.stats.free_size = self.size;
+        self.alloc_count = 0;
+        self.freed_bytes = 0;
     }
 
     fn take_snapshot(&mut self) {

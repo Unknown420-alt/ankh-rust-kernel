@@ -48,11 +48,14 @@ pub fn check_and_clear_preempt() -> bool {
 }
 
 pub fn sleep(ms: u64) {
-    let start = unsafe { TICKS };
-    let ticks_needed = if ms == 0 { 1 } else { (ms + 9) / 10 };
-    while unsafe { TICKS - start < ticks_needed } {
-        unsafe {
-            core::arch::asm!("hlt");
+    // Busy-wait using pause() — no timer interrupt (PIT/APIC) is configured,
+    // so HLT would wait forever. This is a rough CPU-busy delay, NOT accurate
+    // timekeeping. Replace with proper timer-based sleep when PIT/APIC is enabled.
+    //
+    // Calibration: ~100_000 pause iterations ≈ 1ms on a typical 2-4 GHz CPU.
+    for _ in 0..ms {
+        for _ in 0..100_000u32 {
+            unsafe { core::arch::asm!("pause", options(nomem, nostack)); }
         }
     }
 }

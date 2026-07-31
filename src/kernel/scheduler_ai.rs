@@ -249,9 +249,9 @@ impl AiBatchScheduler {
             }
         }
 
-        // 2. Create a new gang
+        // 2. Create a new gang (L19: skip gang ID 0 which means "no gang")
         let gang_id = self.next_gang_id;
-        self.next_gang_id = self.next_gang_id.wrapping_add(1);
+        self.next_gang_id = self.next_gang_id.wrapping_add(1).max(1);
 
         let mut tasks = [None; MAX_TASKS_PER_GANG];
         tasks[0] = Some(task_id);

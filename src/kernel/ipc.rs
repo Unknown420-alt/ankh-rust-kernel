@@ -235,7 +235,7 @@ pub static mut NOTIFICATION_QUEUES: *mut NotificationQueue = core::ptr::null_mut
 
 pub fn send_notification(target_pid: u32, notification: CapNotification) -> bool {
     unsafe {
-        if !NOTIFICATION_QUEUES.is_null() && (target_pid as usize) < 256 {
+        if !NOTIFICATION_QUEUES.is_null() && (target_pid as usize) < crate::kernel::process::MAX_PROCESSES {
             return NOTIFICATION_QUEUES
                 .add(target_pid as usize)
                 .as_mut()
@@ -248,7 +248,7 @@ pub fn send_notification(target_pid: u32, notification: CapNotification) -> bool
 
 pub fn receive_notification(pid: u32) -> Option<CapNotification> {
     unsafe {
-        if !NOTIFICATION_QUEUES.is_null() && (pid as usize) < 256 {
+        if !NOTIFICATION_QUEUES.is_null() && (pid as usize) < crate::kernel::process::MAX_PROCESSES {
             return NOTIFICATION_QUEUES.add(pid as usize).as_mut()?.pop();
         }
         None
@@ -325,11 +325,15 @@ pub fn init() {
     // Allocate notification queues
     unsafe {
         let size = 256 * core::mem::size_of::<NotificationQueue>();
-        NOTIFICATION_QUEUES = kmalloc(size) as *mut NotificationQueue;
-
-        // Initialize each queue
-        for i in 0..256 {
-            NOTIFICATION_QUEUES.add(i).write(NotificationQueue::new());
+        let ptr = kmalloc(size);
+        if ptr.is_null() {
+            early_print("[IPC] WARNING: Failed to allocate notification queues\n");
+        } else {
+            NOTIFICATION_QUEUES = ptr as *mut NotificationQueue;
+            core::ptr::write_bytes(ptr, 0, size);
+            for i in 0..256 {
+                NOTIFICATION_QUEUES.add(i).write(NotificationQueue::new());
+            }
         }
     }
 

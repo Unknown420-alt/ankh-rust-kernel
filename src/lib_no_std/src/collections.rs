@@ -23,8 +23,8 @@ pub mod vec {
             if self.len >= self.cap {
                 let new_cap = if self.cap == 0 { 4 } else { self.cap * 2 };
                 let new_ptr = if self.cap == 0 {
-                    core::alloc::Layout::new::<T>()
-                        .alloc() as *mut T
+                    let layout = core::alloc::Layout::new::<T>();
+                    unsafe { core::alloc::alloc(layout) } as *mut T
                 } else {
                     let layout = core::alloc::Layout::array::<T>(new_cap).unwrap();
                     unsafe { core::alloc::realloc(self.ptr as *mut u8, 
@@ -87,7 +87,13 @@ pub mod box_ {
     
     impl<T> Box<T> {
         pub fn new(value: T) -> Self {
-            Box(Box::into_raw(Box::new(value)))
+            let layout = core::alloc::Layout::new::<T>();
+            let ptr = unsafe { core::alloc::alloc(layout) } as *mut T;
+            if ptr.is_null() {
+                panic!("Out of memory");
+            }
+            unsafe { ptr.write(value); }
+            Box(ptr)
         }
         
         pub unsafe fn from_raw(ptr: *mut T) -> Self {

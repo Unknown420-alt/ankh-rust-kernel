@@ -2,24 +2,34 @@
 
 use crate::kernel::io::early_print;
 
+// ── x86 I/O port helpers (PIC, PIT) ───────────────────────────────────────
+// PIC/PIT ports are I/O ports, NOT memory-mapped. Must use in/out instructions.
+
+#[inline(always)]
+unsafe fn outb(port: u16, val: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") val);
+}
+
+#[inline(always)]
+unsafe fn inb(port: u16) -> u8 {
+    let val: u8;
+    core::arch::asm!("in al, dx", out("al") val, in("dx") port);
+    val
+}
+
 pub mod pit {
     pub const PIT_CHANNEL0: u16 = 0x40;
     pub const PIT_CMD: u16 = 0x43;
     pub const MODE_RATE_GENERATOR: u8 = 0x36;
 
-    #[inline]
     pub unsafe fn init(frequency_hz: u32) {
         let freq = if frequency_hz == 0 { 1 } else { frequency_hz };
         let mut divisor = 1193182u32 / freq;
-        if divisor > 65535 {
-            divisor = 65535;
-        }
-        if divisor < 1 {
-            divisor = 1;
-        }
-        core::ptr::write_volatile(PIT_CMD as *mut u8, MODE_RATE_GENERATOR);
-        core::ptr::write_volatile(PIT_CHANNEL0 as *mut u8, (divisor & 0xFF) as u8);
-        core::ptr::write_volatile(PIT_CHANNEL0 as *mut u8, ((divisor >> 8) & 0xFF) as u8);
+        if divisor > 65535 { divisor = 65535; }
+        if divisor < 1 { divisor = 1; }
+        super::outb(PIT_CMD, MODE_RATE_GENERATOR);
+        super::outb(PIT_CHANNEL0, (divisor & 0xFF) as u8);
+        super::outb(PIT_CHANNEL0, ((divisor >> 8) & 0xFF) as u8);
     }
 }
 
@@ -32,44 +42,44 @@ pub mod pic {
     pub const ICW1_ICW4: u8 = 0x01;
     pub const ICW4_8086: u8 = 0x01;
 
-    #[inline]
     pub unsafe fn remap(offset1: u8, offset2: u8) {
-        core::ptr::write_volatile(PIC1_CMD as *mut u8, ICW1_INIT | ICW1_ICW4);
-        core::ptr::write_volatile(PIC2_CMD as *mut u8, ICW1_INIT | ICW1_ICW4);
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, offset1);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, offset2);
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, 4);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, 2);
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, ICW4_8086);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, ICW4_8086);
-        // After ICW sequence, mask everything — we'll unmask selectively later
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, 0xFF);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, 0xFF);
+        super::outb(PIC1_CMD, ICW1_INIT | ICW1_ICW4);
+        super::outb(PIC2_CMD, ICW1_INIT | ICW1_ICW4);
+        super::outb(PIC1_DATA, offset1);
+        super::outb(PIC2_DATA, offset2);
+        super::outb(PIC1_DATA, 4);
+        super::outb(PIC2_DATA, 2);
+        super::outb(PIC1_DATA, ICW4_8086);
+        super::outb(PIC2_DATA, ICW4_8086);
+        // Mask everything — unmask selectively later
+        super::outb(PIC1_DATA, 0xFF);
+        super::outb(PIC2_DATA, 0xFF);
     }
 
-    #[inline]
     pub unsafe fn mask_all() {
-        core::ptr::write_volatile(PIC1_DATA as *mut u8, 0xFF);
-        core::ptr::write_volatile(PIC2_DATA as *mut u8, 0xFF);
+        super::outb(PIC1_DATA, 0xFF);
+        super::outb(PIC2_DATA, 0xFF);
     }
 
-    #[inline]
     pub unsafe fn enable_irq(irq: u8) {
         if irq < 8 {
-            let mask = core::ptr::read_volatile(PIC1_DATA as *const u8) & !(1 << irq);
-            core::ptr::write_volatile(PIC1_DATA as *mut u8, mask);
+            let mask = super::inb(PIC1_DATA) & !(1 << irq);
+            super::outb(PIC1_DATA, mask);
         } else {
-            let mask = core::ptr::read_volatile(PIC2_DATA as *const u8) & !(1 << (irq - 8));
-            core::ptr::write_volatile(PIC2_DATA as *mut u8, mask);
+            // Unmask the cascade line (IRQ2) on PIC1 so slave PIC interrupts reach CPU
+            let master = super::inb(PIC1_DATA) & !(1 << 2);
+            super::outb(PIC1_DATA, master);
+            // Unmask the IRQ on PIC2
+            let mask = super::inb(PIC2_DATA) & !(1 << (irq - 8));
+            super::outb(PIC2_DATA, mask);
         }
     }
 
-    #[inline]
     pub unsafe fn end_of_interrupt(irq: u8) {
         if irq >= 8 {
-            core::ptr::write_volatile(PIC2_CMD as *mut u8, 0x20);
+            super::outb(PIC2_CMD, 0x20);
         }
-        core::ptr::write_volatile(PIC1_CMD as *mut u8, 0x20);
+        super::outb(PIC1_CMD, 0x20);
     }
 }
 

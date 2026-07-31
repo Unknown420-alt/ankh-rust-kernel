@@ -1,4 +1,4 @@
-pub const MAX_FDS: usize = 32;
+pub const MAX_FDS: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FileDesc {

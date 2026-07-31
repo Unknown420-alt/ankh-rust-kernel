@@ -389,11 +389,11 @@ pub fn shell_bg_start(session_id: u64, command: &str) -> Result<u64, ShellError>
             .unwrap_or([0u8; CWD_SIZE]);
 
         // Spawn a kernel task via the scheduler (placeholder integration)
+        // H8: Use a valid function pointer instead of 0 (entry point 0 = guaranteed crash)
+        fn _shell_bg_placeholder() { loop { crate::kernel::time::sleep(100); } }
         let pid = {
             let sched = &mut SCHEDULER;
-            // For now, spawn a kernel task with entry 0 as a placeholder.
-            // Real shell command execution would use execve + fork.
-            sched.spawn_kernel(0).unwrap_or(0) as u64
+            sched.spawn_kernel(_shell_bg_placeholder as *const () as usize).unwrap_or(0) as u64
         };
 
         let mut proc = BackgroundProc::new();

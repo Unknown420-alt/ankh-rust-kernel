@@ -44,8 +44,25 @@ _start64:
     orw $0x02, %ax
     movq %rax, %cr0
     movq %cr4, %rax
-    orq $0x600, %rax
-    movq %rax, %cr4
+    orq $0x600, %rax         # bits 9(OSFXSR)+10(OSXMMEXCPT) - unconditional
+
+    # Check SMEP (bit 20) and SMAP (bit 21) via CPUID
+    # CPUID.01H gives max standard leaf in EAX
+    movl $0x01, %eax
+    cpuid
+    cmpl $7, %eax
+    jl 1f                    # skip SMEP/SMAP if CPUID leaf 7 not supported
+
+    movl $7, %eax
+    xorl %ecx, %ecx          # CPUID.07H, ECX=0 → EBX=feature flags
+    cpuid
+    testl $0x80, %ebx        # bit 7 = SMEP
+    jz 2f
+    orq $0x100000, %rax      # set SMEP (bit 20)
+2:  testl $0x100000, %ebx      # bit 20 = SMAP
+    jz 1f
+    orq $0x200000, %rax      # set SMAP (bit 21)
+1:  movq %rax, %cr4
     subq $4, %rsp
     movl $0x1F80, (%rsp)
     ldmxcsr (%rsp)
@@ -141,10 +158,10 @@ boot_msg:
 per_cpu_area:
     .skip 4096
 
-# Boot stack
+# Boot stack (64KB — must be large enough for deep call chains + ISR frames)
 .align 16
 stack:
-    .skip 16384
+    .skip 65536
 stack_top:
 
 # Page table storage

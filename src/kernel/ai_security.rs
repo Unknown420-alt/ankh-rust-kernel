@@ -208,6 +208,9 @@ impl AiSecurityEngine {
     fn classify(&self, features: &[i16; 8]) -> CapDecision {
         let mut node_idx: usize = 0;
         loop {
+            if node_idx >= DECISION_TREE.len() {
+                return CapDecision::Monitor;
+            }
             let node = &DECISION_TREE[node_idx];
             if node.is_leaf {
                 return match node.result {
@@ -217,11 +220,19 @@ impl AiSecurityEngine {
                 };
             }
             let feat_val = features[node.feature as usize];
-            if feat_val <= node.threshold {
-                node_idx = node.left as usize;
+            let next = if feat_val <= node.threshold {
+                node.left
             } else {
-                node_idx = node.right as usize;
+                node.right
+            };
+            if next == -1 {
+                return match node.result {
+                    0 => CapDecision::Allow,
+                    1 => CapDecision::Deny,
+                    _ => CapDecision::Monitor,
+                };
             }
+            node_idx = next as usize;
         }
     }
 
@@ -272,7 +283,7 @@ impl AiSecurityEngine {
                     syscall_count: r.syscall_count,
                     violation_count: r.violation_count,
                     grant_rate: if r.syscall_count > 0 {
-                        ((r.recent_grants as u64 * 100) / 8)
+                        (r.recent_grants as u64 * 100) / 8
                     } else { 0 },
                 });
             }

@@ -4,8 +4,8 @@ use super::framebuffer::Framebuffer;
 use super::dirty::DirtyTracker;
 use super::draw::Rect;
 
-/// Static back buffer (256KB — enough for 1920x1080x4)
-static mut BACK_BUF: [u8; 256 * 1024] = [0u8; 256 * 1024];
+/// Static back buffer (8MB — enough for 1920x1080x4 = 8,294,400 bytes)
+static mut BACK_BUF: [u8; 8 * 1024 * 1024] = [0u8; 8 * 1024 * 1024];
 
 /// A double-buffered display surface.
 pub struct DoubleBuffer {
@@ -21,7 +21,9 @@ impl DoubleBuffer {
     /// # Safety
     /// `front_base` must point to mapped framebuffer memory.
     pub unsafe fn new(front_base: *mut u8, width: u32, height: u32, stride: u32, bpp: u32) -> Self {
-        core::ptr::write_bytes(BACK_BUF.as_mut_ptr(), 0, (height * stride) as usize);
+        let needed = (height * stride) as usize;
+        let clear_len = needed.min(BACK_BUF.len());
+        core::ptr::write_bytes(BACK_BUF.as_mut_ptr(), 0, clear_len);
         DoubleBuffer { front_base, width, height, stride, bpp, dirty: DirtyTracker::new() }
     }
 

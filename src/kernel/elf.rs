@@ -130,6 +130,14 @@ impl ElfLoader {
 
         for ph in program_headers {
             if ph.p_type == PT_LOAD {
+                // D1: Check for overflow - vaddr + memsz must not wrap
+                if ph.p_memsz > 0 && ph.p_vaddr.checked_add(ph.p_memsz).is_none() {
+                    return None;
+                }
+                // E14: Reject W+X segments (both writable and executable)
+                if ph.p_flags & PF_W != 0 && ph.p_flags & PF_X != 0 {
+                    return None;
+                }
                 if ph.p_vaddr < min_vaddr {
                     min_vaddr = ph.p_vaddr;
                 }
@@ -141,6 +149,14 @@ impl ElfLoader {
         }
 
         if min_vaddr == u64::MAX {
+            return None;
+        }
+
+        // D2: Validate total range doesn't overflow and fits within user address space
+        if max_vaddr <= min_vaddr {
+            return None;
+        }
+        if max_vaddr - min_vaddr > 0x80000000 {
             return None;
         }
 

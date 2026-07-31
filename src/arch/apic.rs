@@ -1,5 +1,7 @@
 //! APIC (Advanced Programmable Interrupt Controller) for Multi-Core Support
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 pub const LAPIC_BASE: usize = 0xFEE00000;
 
 pub mod lapic {
@@ -19,6 +21,23 @@ pub mod lapic {
     pub const LAPIC_LVT_THERMAL: usize = 0x0330;
     pub const LAPIC_LVT_LINT0: usize = 0x0350;
     pub const LAPIC_LVT_LINT1: usize = 0x0360;
+
+    // Interrupt Command Register (IPI)
+    pub const LAPIC_ICR_LOW: usize = 0x0300;
+    pub const LAPIC_ICR_HIGH: usize = 0x0310;
+
+    // ICR delivery modes
+    const ICR_DELIVERY_FIXED: u32 = 0;
+    const ICR_DELIVERY_INIT: u32 = 5 << 8;
+    const ICR_DELIVERY_STARTUP: u32 = 6 << 8;
+
+    // ICR destination shorthand
+    const ICR_DEST_SELF: u32 = 1 << 18;
+    const ICR_DEST_ALL: u32 = 2 << 18;
+    const ICR_DEST_ALL_BUT_SELF: u32 = 3 << 18;
+
+    // ICR status
+    const ICR_DELIVERY_PENDING: u32 = 1 << 12;
 
     #[inline]
     pub unsafe fn read(reg: usize) -> u32 {
@@ -50,20 +69,134 @@ pub mod lapic {
         }
     }
 
-    pub fn init() {
+    /// Send an INIT IPI to the given APIC ID
+    pub fn send_init_ipi(apic_id: u8) {
         unsafe {
-            // Disable APIC — let 8259 PIC handle all IRQs
-            write(LAPIC_SVR, 0x000);
-
-            // Mask all LVT entries
-            write(LAPIC_LVT_ERROR, 0x10000 | (1 << 16));
-            write(LAPIC_LVT_PERF, 0x10000 | (1 << 16));
-            write(LAPIC_LVT_THERMAL, 0x10000 | (1 << 16));
-            write(LAPIC_LVT_LINT0, 0x10000 | (1 << 16));
-            write(LAPIC_LVT_LINT1, 0x10000 | (1 << 16));
-            write(LAPIC_LVT_TIMER, 0x10000 | (1 << 16));
+            // Write destination APIC ID to ICRH
+            write(LAPIC_ICR_HIGH, (apic_id as u32) << 24);
+            // Write INIT IPI to ICRL
+            write(LAPIC_ICR_LOW, ICR_DELIVERY_INIT | 0); // no shorthand, use ICRH destination // use destination from ICRH
+            // Wait for delivery to complete
+            while (read(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING) != 0 {
+                core::arch::asm!("pause");
+            }
         }
     }
+
+    /// Send a STARTUP IPI (SIPI) to the given APIC ID, vector = trampoline page >> 12
+    pub fn send_startup_ipi(apic_id: u8, vector: u8) {
+        unsafe {
+            write(LAPIC_ICR_HIGH, (apic_id as u32) << 24);
+            write(LAPIC_ICR_LOW, ICR_DELIVERY_STARTUP | vector as u32);
+            while (read(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING) != 0 {
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    /// Send an INIT-deassert IPI to the given APIC ID
+    pub fn send_init_deassert(apic_id: u8) {
+        unsafe {
+            write(LAPIC_ICR_HIGH, (apic_id as u32) << 24);
+            write(LAPIC_ICR_LOW, ICR_DELIVERY_INIT | (1 << 14)); // level de-assert
+            while (read(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING) != 0 {
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    /// Send a fixed-delivery IPI to a specific APIC ID.
+    /// Used for TLB shootdown, AP wake, and other software-generated interrupts.
+    pub fn send_fixed_ipi(apic_id: u8, vector: u8) {
+        unsafe {
+            write(LAPIC_ICR_HIGH, (apic_id as u32) << 24);
+            write(LAPIC_ICR_LOW, ICR_DELIVERY_FIXED | vector as u32);
+            while (read(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING) != 0 {
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    /// Send a fixed-delivery IPI to all CPUs except self.
+    /// Convenience wrapper for broadcast IPIs (e.g. TLB shootdown).
+    pub fn send_fixed_ipi_all_but_self(vector: u8) {
+        unsafe {
+            // Destination shorthand = all-but-self; ICR_HIGH ignored for shorthand modes
+            write(LAPIC_ICR_HIGH, 0);
+            write(LAPIC_ICR_LOW, ICR_DELIVERY_FIXED | ICR_DEST_ALL_BUT_SELF | vector as u32);
+            while (read(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING) != 0 {
+                core::arch::asm!("pause");
+            }
+        }
+    }
+
+    pub fn init() {
+        unsafe {
+            // APIC is hardware-enabled (MSR bit 8 = 1) and QEMU ignores wrmsr to clear it.
+            // We cannot disable the APIC, so we configure LINT0 as ExtINT to pass
+            // PIC interrupts through the APIC to the CPU. This is the standard Linux
+            // approach for PIC pass-through mode.
+            //
+            // LVT configuration:
+            //   SVR     = 0x1FF  (APIC enabled, spurious vector 0xFF)
+            //   LINT0   = 0x700  (ExtINT delivery mode, unmasked) → PIC IRQs pass through
+            //   LINT1   = 0x400  (NMI delivery mode, unmasked)
+            //   Timer   = 0x10000 (masked — PIT/HPET drives timer via PIC IRQ0)
+            //   Error   = 0x10000 (masked)
+            //   Perf    = 0x10000 (masked)
+            //   Thermal = 0x10000 (masked)
+
+            // Enable APIC + set spurious vector
+            write(LAPIC_SVR, 0x1FF);
+
+            // LINT0 = ExtINT (delivery mode 7), unmasked → PIC pass-through
+            write(LAPIC_LVT_LINT0, 0x700);
+            // LINT1 = NMI (delivery mode 4), unmasked
+            write(LAPIC_LVT_LINT1, 0x400);
+
+            // Mask all other LVT entries
+            write(LAPIC_LVT_ERROR, 0x10000);
+            write(LAPIC_LVT_PERF, 0x10000);
+            write(LAPIC_LVT_THERMAL, 0x10000);
+            write(LAPIC_LVT_TIMER, 0x10000);
+        }
+    }
+}
+
+// ── IPI completion tracking ─────────────────────────────────────────────────
+// One counter per CPU. The sender increments by cpu_count-1 (minus self),
+// each receiver decrements by 1 on IPI delivery. Sender spins until zero.
+pub static IPI_PENDING: [AtomicU32; smp::MAX_CPUS] = {
+    // Can't use const fn array init in older Rust; manual unroll
+    [
+        AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+        AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+        AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+        AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+    ]
+};
+
+// TLB shootdown: address range passed via a global since IPI handlers can't take args
+pub static TLB_SHOOTDOWN_ADDR: AtomicU32 = AtomicU32::new(0);
+
+/// Send IPI 0xE0 to all other CPUs and wait for all of them to ACK.
+/// Each remote CPU decrements IPI_PENDING on receipt.
+pub fn tlb_shootdown_all(start_page: u32, _end_page: u32) {
+    let cpu_count = smp::get_cpu_count();
+    if cpu_count <= 1 {
+        return;
+    }
+    let pending = (cpu_count - 1) as u32;
+    TLB_SHOOTDOWN_ADDR.store(start_page, Ordering::SeqCst);
+    IPI_PENDING[0].store(pending, Ordering::SeqCst);
+    lapic::send_fixed_ipi_all_but_self(0xE0);
+    while IPI_PENDING[0].load(Ordering::SeqCst) != 0 {
+        unsafe { core::arch::asm!("pause"); }
+    }
+}
+
+pub fn ipi_ack_tlb() {
+    IPI_PENDING[0].fetch_sub(1, Ordering::SeqCst);
 }
 
 pub mod ioapic {
@@ -88,15 +221,28 @@ pub mod ioapic {
     }
 
     pub fn init() {
-        // Configure IOAPIC redirect: IRQ0 → vector 0x20 (same as APIC timer)
-        // and mask all other entries
+        // Configure IOAPIC redirects for ExtINT pass-through mode.
+        // In ExtINT mode, all PIC-sourced interrupts enter the LAPIC via LINT0.
+        // The IOAPIC redirects must be unmasked for QEMU's PIIX4 to route the
+        // interrupt signal to the PIC — masking them in the IOAPIC blocks the
+        // source at the chipset level.
         unsafe {
-            // IRQ0 redirect: vector=0x20, not masked
-            write(IOAPIC_REDIR_BASE, 0x20);        // low: vector=0x20
-            write(IOAPIC_REDIR_BASE + 1, 0);       // high: dest=0
+            // IRQ0 redirect: vector=0x20, unmasked → timer via PIC
+            write(IOAPIC_REDIR_BASE, 0x20);
+            write(IOAPIC_REDIR_BASE + 1, 0);
 
-            // Mask all other IRQs (1-23)
-            for i in 1..24u32 {
+            // IRQ1 redirect: vector=0x21, unmasked → keyboard via PIC
+            let reg1 = IOAPIC_REDIR_BASE as u32 + 2;
+            write(reg1 as usize, 0x21);
+            write((reg1 + 1) as usize, 0);
+
+            // IRQ4 redirect: vector=0x24, unmasked → COM1 via PIC
+            let reg4 = IOAPIC_REDIR_BASE as u32 + 8;
+            write(reg4 as usize, 0x24);
+            write((reg4 + 1) as usize, 0);
+
+            // Mask all other IRQs (3, 5-23)
+            for i in [3u32, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
                 let reg = IOAPIC_REDIR_BASE as u32 + 2 * i;
                 let low = read(reg as usize);
                 write(reg as usize, low | (1 << 16));

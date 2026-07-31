@@ -187,9 +187,10 @@ pub mod cpu {
     /// Read model-specific register
     #[inline]
     pub unsafe fn rdmsr(msr: u32) -> u64 {
-        let result: u64;
-        asm!("rdmsr" : "={rax}, {rdx}"(result) : "{cx}"(msr));
-        result
+        let lo: u32;
+        let hi: u32;
+        core::arch::asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi);
+        ((hi as u64) << 32) | (lo as u64)
     }
     
     /// Write model-specific register
@@ -235,4 +236,60 @@ pub mod cpu {
     pub fn set_rflags(value: u64) {
         unsafe { asm!("push %rax; popfq" : : "{rax}"(value)); }
     }
+
+    /// STAC (Set AC Flag) — allow supervisor-mode access to user pages
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub unsafe fn stac() {
+        asm!("stac");
+    }
+
+    /// CLAC (Clear AC Flag) — disallow supervisor-mode access to user pages
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub unsafe fn clac() {
+        asm!("clac");
+    }
+}
+
+/// Guard type that re-enables SMAP on drop when access to user memory is no longer needed.
+#[cfg(target_arch = "x86_64")]
+pub struct AccessGuard;
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for AccessGuard {
+    fn drop(&mut self) {
+        // Safety: runs in kernel mode; AC flag is set from allow_user_access()
+        unsafe { cpu::clac() };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl AccessGuard {
+    /// Temporarily disable SMAP to access user memory.
+    /// SMAP prevents the kernel from accessing user-space pages;
+    /// this function disables that protection via the STAC instruction.
+    /// The protection is automatically re-enabled when the returned guard is dropped.
+    #[inline]
+    pub fn allow() -> Self {
+        // Safety: SMAP was previously enabled by the kernel, CPU supports it
+        unsafe { cpu::stac() };
+        AccessGuard
+    }
+}
+
+/// Temporarily disable SMAP to access user memory. Returns an `AccessGuard`
+/// that re-enables SMAP on drop.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn allow_user_access() -> AccessGuard {
+    AccessGuard::allow()
+}
+
+/// Run a closure with SMAP disabled. SMAP is re-enabled after the closure returns.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn with_user_access<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = allow_user_access();
+    f()
 }

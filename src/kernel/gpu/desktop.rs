@@ -65,9 +65,17 @@ pub fn clear(fb: usize, stride: u32, bpp: u32, w: u32, h: u32) {
 }
 
 pub fn fill(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, w: u32, h: u32, c: Color) {
+    let fb_w = unsafe { super::display::FB_WIDTH };
+    let fb_h = unsafe { super::display::FB_HEIGHT };
+    let fb_size = fb_h as usize * stride as usize;
     for dy in 0..h {
+        let py = y + dy;
+        if py >= fb_h { continue; }
         for dx in 0..w {
-            let off = ((y + dy) as usize * stride as usize + (x + dx) as usize * bpp as usize) as usize;
+            let px = x + dx;
+            if px >= fb_w { continue; }
+            let off = py as usize * stride as usize + px as usize * bpp as usize;
+            if off + bpp as usize > fb_size { continue; }
             unsafe {
                 core::ptr::write_volatile((fb + off) as *mut u8, c.b);
                 core::ptr::write_volatile((fb + off + 1) as *mut u8, c.g);
@@ -92,12 +100,55 @@ pub fn draw_ch(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, ch: u8, c: Colo
 }
 
 pub fn px(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, c: Color) {
-    let off = (y as usize * stride as usize + x as usize * bpp as usize) as usize;
+    let fb_w = unsafe { super::display::FB_WIDTH };
+    let fb_h = unsafe { super::display::FB_HEIGHT };
+    if x >= fb_w || y >= fb_h { return; }
+    let off = y as usize * stride as usize + x as usize * bpp as usize;
+    let fb_size = fb_h as usize * stride as usize;
+    if off + bpp as usize > fb_size { return; }
     unsafe {
         core::ptr::write_volatile((fb + off) as *mut u8, c.b);
         core::ptr::write_volatile((fb + off + 1) as *mut u8, c.g);
         core::ptr::write_volatile((fb + off + 2) as *mut u8, c.r);
         if bpp >= 4 { core::ptr::write_volatile((fb + off + 3) as *mut u8, 0xFF); }
+    }
+}
+
+/// Draw text with custom glyph dimensions (for zoom)
+pub fn draw_text_scaled(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, text: &str, color: Color, gw: u32, gh: u32) {
+    for (i, &ch) in text.as_bytes().iter().enumerate() {
+        draw_ch_scaled(fb, stride, bpp, x + i as u32 * gw, y, ch, color, gw, gh);
+    }
+}
+
+/// Draw a single character scaled to gw x gh (from 8x16 source)
+pub fn draw_ch_scaled(fb: usize, stride: u32, bpp: u32, x: u32, y: u32, ch: u8, c: Color, gw: u32, gh: u32) {
+    let glyph = &font::FONT_8X16[(ch as usize) & 127];
+    let fb_w = unsafe { super::display::FB_WIDTH };
+    let fb_h = unsafe { super::display::FB_HEIGHT };
+    let fb_size = fb_h as usize * stride as usize;
+    for row in 0..gh {
+        let src_row = ((row as u32 * 16 / gh) as usize).min(15);
+        let bits = glyph[src_row];
+        if bits == 0 { continue; }
+        for col in 0..gw {
+            let src_bit = (col * 8 / gw) as u32;
+            if bits & (0x80 >> src_bit) != 0 {
+                let px = x + col;
+                let py = y + row;
+                if px < fb_w && py < fb_h {
+                    let off = py as usize * stride as usize + px as usize * bpp as usize;
+                    if off + bpp as usize <= fb_size {
+                        unsafe {
+                            core::ptr::write_volatile((fb + off) as *mut u8, c.b);
+                            core::ptr::write_volatile((fb + off + 1) as *mut u8, c.g);
+                            core::ptr::write_volatile((fb + off + 2) as *mut u8, c.r);
+                            if bpp >= 4 { core::ptr::write_volatile((fb + off + 3) as *mut u8, 0xFF); }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

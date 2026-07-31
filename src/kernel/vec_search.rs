@@ -112,10 +112,11 @@ impl VecStore {
         let mut ids = [0u64; 256];
         let mut n = 0;
 
-        for i in 0..self.capacity {
+        for i in 0..self.count {
             unsafe {
                 let entry = &*self.entries.add(i);
                 if !entry.in_use { continue; }
+                if n >= dists.len() { break; }
                 let dim = (entry.dim as usize).min(query_dim);
                 dists[n] = l2_dist_sq_i16(query_q1000, &entry.embedding[..dim]);
                 ids[n] = entry.id;

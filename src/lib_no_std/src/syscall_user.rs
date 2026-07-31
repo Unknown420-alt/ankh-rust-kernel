@@ -298,6 +298,38 @@ unsafe fn syscall6(
     ret
 }
 
+// ─── Internal: null-terminated string helper ──────────────────────────────
+
+/// Stack-allocated null-terminated string buffer for passing to the kernel.
+///
+/// The maximum path length is 256 bytes (including the null terminator).
+/// This is a common limit in many OS kernels for path operations.
+const MAX_PATH_LEN: usize = 256;
+
+/// Helper to create a null-terminated copy of a `&str` for kernel syscalls.
+///
+/// Returns a stack-allocated buffer containing the null-terminated string.
+/// Panics if the string exceeds `MAX_PATH_LEN - 1` bytes.
+fn with_cstr<F, R>(path: &str, f: F) -> R
+where
+    F: FnOnce(*const u8) -> R,
+{
+    let bytes = path.as_bytes();
+    assert!(
+        bytes.len() < MAX_PATH_LEN,
+        "path too long: {} >= {}",
+        bytes.len(),
+        MAX_PATH_LEN
+    );
+
+    // Create a stack buffer with space for the null terminator
+    let mut buf = [0u8; MAX_PATH_LEN];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    buf[bytes.len()] = 0; // null-terminate
+
+    f(buf.as_ptr())
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────
 
 // ── I/O ───────────────────────────────────────────────────────────────────
@@ -326,13 +358,13 @@ pub fn write(fd: i32, buf: &[u8]) -> Result<isize, Errno> {
 
 /// Open (and possibly create) a file.
 ///
-/// `path` must be a null-terminated string. The returned file descriptor
-/// should be closed with [`close`].
+/// The path is automatically null-terminated before passing to the kernel.
+/// The returned file descriptor should be closed with [`close`].
 pub fn open(path: &str, flags: u32, mode: u32) -> Result<i32, Errno> {
-    // Ensure null-termination for the kernel.
-    // We pass the raw pointer and let the kernel treat it as a C string.
-    let ret = unsafe { syscall3(SYS_OPEN, path.as_ptr() as usize, flags as usize, mode as usize) };
-    retval_to_result(ret).map(|v| v as i32)
+    with_cstr(path, |ptr| {
+        let ret = unsafe { syscall3(SYS_OPEN, ptr as usize, flags as usize, mode as usize) };
+        retval_to_result(ret).map(|v| v as i32)
+    })
 }
 
 /// Close a file descriptor previously returned by [`open`].

@@ -250,6 +250,8 @@ impl CapTable {
             if let Some(cap) = self.capabilities.get(i) {
                 if cap.id == id {
                     self.capabilities.set(i, None);
+                    // L21: Decrement count so slots can be reused
+                    if self.cap_count > 0 { self.cap_count -= 1; }
                     return true;
                 }
             }
@@ -360,4 +362,23 @@ pub fn can_delegate(source_cap: &Capability, target_namespace: u32) -> bool {
 /// Revoke a delegated capability from a target namespace
 pub fn revoke_delegated_capability(cap_id: u64, target_namespace: u32) -> bool {
     unsafe { KERNEL_CAP_TABLE.revoke(cap_id) }
+}
+
+/// Validate that the given process has at least one capability entry
+/// in the kernel CapTable with the required right.
+///
+/// Called from `check_cap()` as secondary validation to ensure the
+/// bitmask and the CapTable are consistent.
+pub fn validate_cap_for_process(pid: u32, right: u8) -> bool {
+    unsafe {
+        let table = &KERNEL_CAP_TABLE;
+        for i in 0..table.cap_count {
+            if let Some(cap) = table.capabilities.get(i) {
+                if cap.namespace == pid && cap.has_right(right) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

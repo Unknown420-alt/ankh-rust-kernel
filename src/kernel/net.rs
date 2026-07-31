@@ -799,7 +799,9 @@ pub mod arp {
                         let reply = unsafe {
                             &*((recv_buf[14..].as_ptr()) as *const Packet)
                         };
-                        if reply.is_reply() && reply.target_ip().0 == my_ip.0 {
+                        if reply.is_reply() && reply.target_ip().0 == my_ip.0
+                            && reply.sender_ip().0 == ip.0
+                        {
                             let mac = reply.sender_mac();
                             unsafe { ARP_CACHE.update(ip, mac); }
                             return Some(mac);
@@ -925,13 +927,15 @@ pub fn send(data: &[u8]) -> bool {
 }
 
 pub fn recv(buffer: &mut [u8]) -> Option<usize> {
-    // First try VirtIO NIC
-    let n = crate::kernel::virtio_net::recv_raw(buffer);
-    if n > 0 {
-        return Some(n);
+    if crate::kernel::virtio_net::is_initialized() {
+        let n = crate::kernel::virtio_net::recv_raw(buffer);
+        if n > 0 {
+            return Some(n);
+        }
+        None // virtio initialized but no data — don't fall to loopback
+    } else {
+        unsafe { LOOPBACK.recv(buffer) }
     }
-    // Fall back to loopback
-    unsafe { LOOPBACK.recv(buffer) }
 }
 
 pub fn get_ip() -> IpAddress {
@@ -970,6 +974,8 @@ pub enum TcpConnState {
     SynReceived,
     Established,
     CloseWait,
+    FinWait1,
+    FinWait2,
 }
 
 pub struct TcpConnection {
@@ -1127,15 +1133,16 @@ pub fn tcp_recv(conn_id: usize, buf: &mut [u8]) -> usize {
     }
 }
 
-/// Close a connection
+/// Close a connection (H14: fixed state machine — active close goes to FinWait1, not CloseWait)
 pub fn tcp_close(conn_id: usize) {
     unsafe {
         if let Some(conn) = TCP_CONNS.get_mut(conn_id) {
             if conn.state == TcpConnState::Established {
                 tcp_send_segment(conn, tcp::FLAG_FIN | tcp::FLAG_ACK, &[]);
-                conn.state = TcpConnState::CloseWait;
+                conn.state = TcpConnState::FinWait1;
+            } else {
+                conn.state = TcpConnState::Closed;
             }
-            conn.state = TcpConnState::Closed;
             conn.local_port = 0;
             conn.remote_port = 0;
         }
@@ -1148,6 +1155,10 @@ fn tcp_send_segment(conn: &mut TcpConnection, flags: u16, payload: &[u8]) {
     let dst_ip = conn.remote_ip;
     let src_mac = get_mac();
     let dst_mac = arp::resolve(dst_ip).unwrap_or(MacAddress::loopback());
+
+    // Clamp payload to fit within frame buffer (1214 = 14 eth + 20 ip + 20 tcp + payload)
+    const MAX_TCP_PAYLOAD: usize = 1160;
+    let payload = if payload.len() > MAX_TCP_PAYLOAD { &payload[..MAX_TCP_PAYLOAD] } else { payload };
 
     let mut tcp_buf = [0u8; 1200]; // max segment size
     let tcp_len = 20 + payload.len();
@@ -1309,9 +1320,10 @@ pub fn tcp_handle_segment(
                             tcp_send_segment(conn, tcp::FLAG_ACK, &[]);
                         }
 
-                        // Handle FIN
+                        // Handle FIN (H15: FIN consumes 1 seq number in addition to payload)
                         if flags & tcp::FLAG_FIN != 0 {
-                            conn.ack = seq_num.wrapping_add(1);
+                            let payload_len = payload.len() as u32;
+                            conn.ack = seq_num.wrapping_add(payload_len + 1);
                             tcp_send_segment(conn, tcp::FLAG_ACK, &[]);
                             conn.state = TcpConnState::CloseWait;
                             crate::kernel::io::early_print("[TCP] Connection closed by remote\n");
@@ -1417,6 +1429,232 @@ pub fn tcp_client_test(port: u16, data: &[u8]) -> bool {
         crate::kernel::io::early_print("[TCP] No free connections\n");
         false
     }
+}
+
+/// TCP connect to a remote IP:port with real 3-way handshake.
+/// Returns Some(conn_id) on success, None on failure.
+pub fn tcp_connect(dst_ip: IpAddress, dst_port: u16) -> Option<u32> {
+    let conn = tcp_alloc()?;
+    let id = conn.id;
+    let local_port = 30000 + id as u16;
+
+    conn.local_port = local_port;
+    conn.remote_port = dst_port;
+    conn.remote_ip = dst_ip;
+    conn.seq = 0x1000;
+    conn.ack = 0;
+    conn.state = TcpConnState::Closed;
+
+    crate::kernel::io::early_print("[TCP] Connecting to ");
+    crate::kernel::net::print_ip(dst_ip);
+    crate::kernel::io::early_print(":");
+    crate::kernel::io::early_print_hex(dst_port as usize);
+    crate::kernel::io::early_print(" seq=");
+    crate::kernel::io::early_print_hex(conn.seq as usize);
+    crate::kernel::io::early_print("\n");
+
+    // Send SYN
+    tcp_send_segment(conn, tcp::FLAG_SYN, &[]);
+
+    // Mark as in-handshake so tcp_alloc() won't reclaim this slot while we wait
+    conn.state = TcpConnState::SynReceived;
+
+    // Wait for SYN-ACK (up to 100ms = ~10 ticks at 100Hz)
+    let start_tick = crate::kernel::time::get_ticks();
+    let mut got_syn_ack = false;
+
+    while crate::kernel::time::get_ticks() - start_tick < 10 {
+        // Process incoming packets
+        crate::kernel::net::netpoll_process();
+
+        // Check if we received SYN-ACK (handler transitions SynReceived→Established)
+        if conn.state == TcpConnState::Established {
+            got_syn_ack = true;
+            break;
+        }
+
+        // Yield to other tasks
+        if crate::userspace::syscall_shim::shim_check_preempt() {
+            crate::userspace::syscall_shim::shim_yield();
+        }
+    }
+
+    if !got_syn_ack {
+        crate::kernel::io::early_print("[TCP] SYN-ACK timeout\n");
+        conn.state = TcpConnState::Closed;
+        return None;
+    }
+
+    // Send ACK (completing handshake) — H16: seq already advanced by SYN in tcp_send_segment
+    tcp_send_segment(conn, tcp::FLAG_ACK, &[]);
+
+    crate::kernel::io::early_print("[TCP] Connected, conn_id=");
+    crate::kernel::io::early_print_hex(id);
+    crate::kernel::io::early_print("\n");
+
+    Some(id as u32)
+}
+
+/// DNS resolution using UDP port 53.
+/// Returns Some(ip) on success, None on failure.
+pub fn dns_resolve(hostname: &str) -> Option<u32> {
+    crate::kernel::io::early_print("[DNS] Resolving ");
+    crate::kernel::io::early_print(hostname);
+    crate::kernel::io::early_print("\n");
+
+    // Build DNS query for A record
+    let mut query = [0u8; 512];
+    let mut pos = 0;
+
+    // Transaction ID
+    let tid: u16 = 0xABCD;
+    query[pos] = (tid >> 8) as u8; pos += 1;
+    query[pos] = (tid & 0xFF) as u8; pos += 1;
+
+    // Flags: standard query, recursion desired
+    query[pos] = 0x01; pos += 1; // QR=0, Opcode=0, RD=1
+    query[pos] = 0x00; pos += 1; // RA=0, Z=0, RCODE=0
+
+    // Questions: 1
+    query[pos] = 0x00; pos += 1;
+    query[pos] = 0x01; pos += 1;
+
+    // Answers, Authority, Additional: 0
+    query[pos] = 0x00; pos += 1; // ANCOUNT high
+    query[pos] = 0x00; pos += 1; // ANCOUNT low
+    query[pos] = 0x00; pos += 1; // NSCOUNT
+    query[pos] = 0x00; pos += 1;
+    query[pos] = 0x00; pos += 1; // ARCOUNT
+    query[pos] = 0x00; pos += 1;
+
+    // Question: hostname as DNS labels
+    let hb = hostname.as_bytes();
+    let mut i = 0;
+    while i < hb.len() {
+        let label_start = i;
+        while i < hb.len() && hb[i] != b'.' { i += 1; }
+        let label_len = i - label_start;
+        if label_len > 0 && label_len < 63 {
+            // Bounds check: ensure label length + label data + root label + type/class fits
+            if pos + 1 + label_len > 505 { break; }
+            query[pos] = label_len as u8; pos += 1;
+            let mut j = label_start;
+            while j < i {
+                query[pos] = hb[j]; pos += 1;
+                j += 1;
+            }
+        }
+        if i < hb.len() { i += 1; } // skip dot
+    }
+    query[pos] = 0x00; pos += 1; // root label
+
+    // Type: A (1)
+    query[pos] = 0x00; pos += 1;
+    query[pos] = 0x01; pos += 1;
+
+    // Class: IN (1)
+    query[pos] = 0x00; pos += 1;
+    query[pos] = 0x01; pos += 1;
+
+    // Send DNS query to 8.8.8.8:53 via UDP
+    let dns_server = IpAddress([8, 8, 8, 8]);
+    let sock_id = udp_bind(53535);
+    if sock_id >= 0 {
+        let sock_id = sock_id as usize;
+        if udp_send(sock_id, dns_server, 53, &query[..pos]) {
+            // Wait for response (up to 50ms)
+            let start = crate::kernel::time::get_ticks();
+            let mut resp_buf = [0u8; 512];
+
+            while crate::kernel::time::get_ticks() - start < 5 {
+                let (len, src_ip, _src_port) = udp_recv(sock_id, &mut resp_buf);
+                if len >= 12 && src_ip.0[0] == 8 && src_ip.0[1] == 8 && src_ip.0[2] == 8 && src_ip.0[3] == 8 {
+                        // Parse DNS response
+                        let answer_count = ((resp_buf[6] as u16) << 8) | (resp_buf[7] as u16);
+
+                        // Skip header (12 bytes) + question section
+                        let mut off = 12;
+                        // Skip question name
+                        while off < len && resp_buf[off] != 0 { off += 1; }
+                        off += 1; // skip null terminator
+                        off += 4; // skip QTYPE + QCLASS
+
+                        // Parse answers
+                        for _ in 0..answer_count {
+                            if off >= len { break; }
+                            // Skip name (could be pointer)
+                            if resp_buf[off] & 0xC0 == 0xC0 {
+                                off += 2; // compressed name
+                            } else {
+                                while off < len && resp_buf[off] != 0 { off += 1; }
+                                off += 1;
+                            }
+                            if off + 10 > len { break; }
+                            let rtype = ((resp_buf[off] as u16) << 8) | (resp_buf[off + 1] as u16);
+                            off += 2; // TYPE
+                            off += 2; // CLASS
+                            off += 4; // TTL
+                            let rdlength = ((resp_buf[off] as u16) << 8) | (resp_buf[off + 1] as u16) as u16;
+                            off += 2; // RDLENGTH
+
+                            if rtype == 1 && rdlength == 4 && off + 4 <= len {
+                                // A record
+                                let ip = ((resp_buf[off] as u32) << 24)
+                                    | ((resp_buf[off + 1] as u32) << 16)
+                                    | ((resp_buf[off + 2] as u32) << 8)
+                                    | (resp_buf[off + 3] as u32);
+                                udp_close(sock_id);
+
+                                crate::kernel::io::early_print("[DNS] Resolved to ");
+                                crate::kernel::net::print_ip(IpAddress([
+                                    ((ip >> 24) & 0xFF) as u8,
+                                    ((ip >> 16) & 0xFF) as u8,
+                                    ((ip >> 8) & 0xFF) as u8,
+                                    (ip & 0xFF) as u8,
+                                ]));
+                                crate::kernel::io::early_print("\n");
+
+                                return Some(ip);
+                            }
+                            off += rdlength as usize;
+                        }
+                    }
+                    if crate::userspace::syscall_shim::shim_check_preempt() {
+                        crate::userspace::syscall_shim::shim_yield();
+                    }
+                }
+                udp_close(sock_id);
+            } else {
+                udp_close(sock_id);
+            }
+        }
+
+    crate::kernel::io::early_print("[DNS] Resolution failed\n");
+    None
+}
+fn ipv4_checksum(header: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < header.len() {
+        sum += ((header[i] as u32) << 8) | (header[i + 1] as u32);
+        i += 2;
+    }
+    while sum > 0xFFFF {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    let checksum = !sum as u16;
+    if checksum == 0 { 0xFFFF } else { checksum }
+}
+
+/// Print an IP address to serial.
+pub fn print_ip(ip: IpAddress) {
+    crate::kernel::io::early_print_hex(ip.0[0] as usize);
+    crate::kernel::io::early_print(".");
+    crate::kernel::io::early_print_hex(ip.0[1] as usize);
+    crate::kernel::io::early_print(".");
+    crate::kernel::io::early_print_hex(ip.0[2] as usize);
+    crate::kernel::io::early_print(".");
+    crate::kernel::io::early_print_hex(ip.0[3] as usize);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1536,6 +1774,11 @@ pub fn udp_send(sock_id: usize, dst_ip: IpAddress, dst_port: u16, data: &[u8]) -
         let src_ip = get_ip();
         let src_mac = get_mac();
         let dst_mac = arp::resolve(dst_ip).unwrap_or(MacAddress::loopback());
+
+        // Bounds check: prevent buffer overflow (H17)
+        if data.len() > 1400 {
+            return false;
+        }
 
         // Build UDP header (8 bytes)
         let udp_len = 8 + data.len();
@@ -1746,7 +1989,7 @@ pub fn netpoll_process() {
                 match proto {
                     1 => {
                         let icmp_start = ip_start + 20;
-                        if n > icmp_start + 8 {
+                        if n >= icmp_start + 8 {
                             if buf[icmp_start] == 8 {
                                 if let Some(reply) = handle_icmp_echo(&buf[icmp_start..]) {
                                     send(&reply);
@@ -1757,7 +2000,7 @@ pub fn netpoll_process() {
                     6 => {
                         let tcp_start = ip_start + 20;
                         let ip_total_len = ((buf[ip_start + 2] as u16) << 8) | (buf[ip_start + 3] as u16);
-                        if n > tcp_start + 20 {
+                        if n >= tcp_start + 20 {
                             tcp_handle_segment(src_ip, dst_ip, &buf[tcp_start..], ip_total_len);
                         }
                     }

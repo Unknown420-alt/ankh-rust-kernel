@@ -525,11 +525,19 @@ impl VtParser {
         self.private_marker = 0;
     }
 
+    /// Maximum number of CSI parameters we track (prevents overflow from seq like [2;999H).
+    const MAX_CSI_PARAMS: usize = 16;
+
     fn csi_push_param(&mut self) {
-        if self.param_count < self.params.len() {
-            self.params[self.param_count] = 0; // default value
+        // BUG FIX: Guard against param buffer overflow.
+        // Malformed CSI sequences (e.g. [2;999H) could push past array bounds.
+        if self.param_count < Self::MAX_CSI_PARAMS {
+            if self.param_count < self.params.len() {
+                self.params[self.param_count] = 0;
+            }
+            self.param_count += 1;
         }
-        self.param_count += 1;
+        // param_count stays at MAX_CSI_PARAMS if exceeded — extra params silently dropped.
     }
 
     fn csi_add_digit(&mut self, digit: u8) {

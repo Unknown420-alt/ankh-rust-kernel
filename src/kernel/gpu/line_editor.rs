@@ -479,13 +479,6 @@ impl LineEditor {
                 if self.cursor < self.len { self.cursor += 1; }
                 LineAction::Continue
             }
-            0x08 => { // Ctrl+H — backspace
-                self.delete_before();
-                LineAction::Continue
-            }
-            0x09 => { // Ctrl+I — tab (already handled above, but keep for safety)
-                LineAction::Continue
-            }
             0x0B => { // Ctrl+K — kill to end of line
                 self.delete_to_end();
                 LineAction::Continue
@@ -530,7 +523,7 @@ impl LineEditor {
     /// Returns the length of the prompt for cursor positioning.
     pub fn render_into(&self, terminal: &mut super::terminal::TerminalWidget, prompt: &[u8], prompt_fg: u8) -> usize {
         // Write prompt
-        terminal.write_bytes(prompt, prompt_fg);
+        terminal.write_str(core::str::from_utf8(prompt).unwrap_or(""), prompt_fg, 0);
 
         // Write buffer with syntax highlighting
         let line = self.line();
@@ -545,7 +538,7 @@ impl LineEditor {
             } else {
                 0x08 // Control chars → dark grey
             };
-            terminal.write_byte(ch, fg);
+            terminal.write_str(core::str::from_utf8(&[ch]).unwrap_or(" "), fg, 0);
             i += 1;
         }
         prompt.len()
@@ -559,3 +552,4 @@ impl LineEditor {
         &line[..end]
     }
 }
+

@@ -92,7 +92,11 @@ pub mod vga {
 /// Write string to VGA
 pub fn vga_print(s: &str) {
     unsafe {
+        const MAX_CHARS: usize = 80 * 25;
+        let mut count: usize = 0;
         for c in s.chars() {
+            if count >= MAX_CHARS { break; }
+            count += 1;
             vga_write_char(c, vga::color(vga::LIGHT_GREEN, vga::BLACK));
         }
     }
@@ -101,7 +105,11 @@ pub fn vga_print(s: &str) {
 /// Write string to VGA with color
 pub fn vga_print_color(s: &str, color: u8) {
     unsafe {
+        const MAX_CHARS: usize = 80 * 25;
+        let mut count: usize = 0;
         for c in s.chars() {
+            if count >= MAX_CHARS { break; }
+            count += 1;
             vga_write_char(c, color);
         }
     }
@@ -232,10 +240,13 @@ pub extern "C" fn panic(message: &str, file: &str, line: u32, column: u32) -> ! 
         serial::write(":");
         serial::writeln(u32_to_str(column));
         
-        // Halt
-        loop {
-            asm!("hlt");
-        }
+	        // Attempt system reset via keyboard controller (8042)
+	        // 0xFE = pulse the CPU RESET pin. On real hardware and QEMU this
+	        // triggers a hard reset. If that fails, fall through to triple-fault.
+	        asm!("mov al, 0xFE", "out 0x64, al");
+	        // Fallback: trip #DF by loading a bogus IDT, which causes a triple
+	        // fault and chipset reset. This works on most x86 hardware.
+	        asm!("lidt [0]", "sti", "hlt", options(att_syntax));
     }
 }
 

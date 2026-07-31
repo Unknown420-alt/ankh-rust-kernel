@@ -5,12 +5,15 @@ use crate::kernel::vfs::{FileSystem, FileType, INode, Permissions};
 
 const RAMFS_MAX_FILES: usize = 256;
 pub const RAMFS_MAX_DATA: usize = 512 * 1024;
+const MAX_FREE_REGIONS: usize = 64;
 
 pub struct RamFS {
     pub inodes: [Option<INode>; RAMFS_MAX_FILES],
     pub data: [u8; RAMFS_MAX_DATA],
     data_used: usize,
     next_inode: u32,
+    free_list: [(usize, usize); MAX_FREE_REGIONS],
+    free_count: usize,
 }
 
 impl RamFS {
@@ -20,6 +23,8 @@ impl RamFS {
             data: [0u8; RAMFS_MAX_DATA],
             data_used: 0,
             next_inode: 1,
+            free_list: [(0, 0); MAX_FREE_REGIONS],
+            free_count: 0,
         }
     }
 
@@ -188,6 +193,8 @@ impl RamFS {
                     if end <= RAMFS_MAX_DATA {
                         self.data[start..end].copy_from_slice(content);
                         inode.size = content.len() as u64;
+                        // Track highest used byte in ramfs data area
+                        if end > self.data_used { self.data_used = end; }
                         return true;
                     }
                 }
@@ -197,6 +204,22 @@ impl RamFS {
     }
 
     pub fn find_inode(&self, name: &str) -> Option<INode> {
+        // Empty name or "/" means root directory
+        if name.is_empty() || name == "/" {
+            return Some(INode {
+                inode_num: 0,
+                file_type: FileType::Directory,
+                size: 0,
+                permissions: Permissions { read: true, write: true, execute: true },
+                data: 0,
+                mount_id: 0,
+                name: {
+                    let mut n = [0u8; 64];
+                    n[0] = b'/';
+                    n
+                },
+            });
+        }
         for opt in &self.inodes {
             if let Some(ref inode) = opt {
                 let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
@@ -259,8 +282,9 @@ impl RamFS {
         let _ = self.create_file("bin/sh", sh_msg);
 
         // Add user_test ELF for user mode execution
-        let user_test_elf = include_bytes!("../../user_test.elf");
-        let _ = self.create_file("bin/user_test", user_test_elf);
+        // This is a minimal ELF64 binary that calls sys_write and sys_exit
+        let user_test_elf = crate::userspace::user_test_elf::USER_TEST_ELF;
+        let _ = self.create_file("bin/user_test", &user_test_elf);
     }
 }
 
@@ -305,8 +329,58 @@ impl FileSystem for RamFS {
         self.find_inode(path)
     }
 
+    fn stat_by_inode(&self, inode_num: u32) -> Option<INode> {
+        for opt in &self.inodes {
+            if let Some(ref inode) = opt {
+                if inode.inode_num == inode_num {
+                    return Some(*inode);
+                }
+            }
+        }
+        None
+    }
+
     fn create_dev(&mut self, name: &str, file_type: FileType, device_id: u32) -> Option<u32> {
         self.create_dev(name, file_type, device_id)
+    }
+
+    fn unlink(&mut self, path: &str) -> bool {
+        for opt in self.inodes.iter_mut() {
+            if let Some(ref mut inode) = opt {
+                let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+                if inode_name.trim_end_matches('\0') == path {
+                    *opt = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn rmdir(&mut self, path: &str) -> bool {
+        for opt in &self.inodes {
+            if let Some(ref inode) = opt {
+                let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+                let inode_name = inode_name.trim_end_matches('\0');
+                if !inode_name.is_empty() && inode_name.starts_with(path) && inode_name != path {
+                    return false;
+                }
+            }
+        }
+        for opt in self.inodes.iter_mut() {
+            if let Some(ref mut inode) = opt {
+                let inode_name = unsafe { core::str::from_utf8_unchecked(&inode.name) };
+                if inode_name.trim_end_matches('\0') == path && inode.file_type == FileType::Directory {
+                    *opt = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn data_ptr(&self) -> *const u8 {
+        self.data.as_ptr()
     }
 }
 

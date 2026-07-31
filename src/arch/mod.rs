@@ -9,6 +9,7 @@ pub mod cpu;
 pub mod gdt;
 pub mod idt;
 pub mod keyboard;
+pub mod mouse;
 pub mod paging;
 pub mod tss;
 pub mod vga;

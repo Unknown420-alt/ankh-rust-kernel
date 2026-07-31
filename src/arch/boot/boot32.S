@@ -38,8 +38,9 @@ _boot32:
     movb $0x4F, %al
     outb %al, %dx
 
-    # Save multiboot info pointer (EBX)
+    # Save multiboot info pointer (EBX) — 32-bit value in 64-bit variable
     movl %ebx, multiboot_info_ptr
+    movl $0, multiboot_info_ptr + 4   # zero upper 32 bits
     movb $0x53, %al    # 'S' = saved
     outb %al, %dx
 
@@ -98,6 +99,13 @@ _boot32:
     movl $0xFEE00083, %eax
     movl $apic_pd, %edi
     movl %eax, (%edi, 0xFB8)
+
+    # PD[0x1F6] = 0xFEC00000 | 0x83 (2MB huge page, present+writable)
+    # IOAPIC at physical address 0xFEC00000
+    # PD index 0x1F6 = offset 0x1F6 * 8 = 0xFB0
+    movl $0xFEC00083, %eax
+    movl $apic_pd, %edi
+    movl %eax, (%edi, 0xFB0)
 
     # Load PML4 into CR3
     movl $pml4_table, %eax

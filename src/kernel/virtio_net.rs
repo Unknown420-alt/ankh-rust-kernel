@@ -39,10 +39,10 @@ static mut TX_VRING_PAGE: VringPage = VringPage { data: [0u8; VRING_SIZE] };
 static mut TX_BUFS: [[u8; BUF_SIZE]; QUEUE_LEN] = [[0; BUF_SIZE]; QUEUE_LEN];
 
 static mut NIC: NicState = NicState {
-    base: 0, mac: net::MacAddress([0; 6]), ready: false, rx_used: 0, tx_next: 0,
+    base: 0, mac: net::MacAddress([0; 6]), ready: false, rx_used: 0, tx_next: 0, tx_inflight: 0,
     hdr_size: VIRTIO_NET_HDR_SIZE_V0,
 };
-struct NicState { base: u16, mac: net::MacAddress, ready: bool, rx_used: u16, tx_next: usize, hdr_size: usize }
+struct NicState { base: u16, mac: net::MacAddress, ready: bool, rx_used: u16, tx_next: usize, hdr_size: usize, tx_inflight: u16 }
 
 // Vring field accessors
 unsafe fn desc_addr(vring: *mut u8, idx: usize) -> *mut u64 {
@@ -109,12 +109,16 @@ pub fn init() -> bool {
     }
 
     // Set queue PFNs
+    // The PFN must be a physical address. This kernel identity-maps the first 64MB,
+    // so &raw mut of a static variable IS its physical address for addresses < 0x4000000.
     unsafe {
         io::outw(base + IO_QUEUE_SEL, RX_QUEUE);
         let rx = &raw mut RX_VRING_PAGE as *mut _ as u64;
+        assert!(rx < 0x4000000, "VirtIO: vring not in identity-mapped region");
         io::outl(base + IO_QUEUE_PFN, (rx >> 12) as u32);
         io::outw(base + IO_QUEUE_SEL, TX_QUEUE);
         let tx = &raw mut TX_VRING_PAGE as *mut _ as u64;
+        assert!(tx < 0x4000000, "VirtIO: vring not in identity-mapped region");
         io::outl(base + IO_QUEUE_PFN, (tx >> 12) as u32);
     }
 
@@ -171,6 +175,7 @@ pub fn init() -> bool {
 pub fn send_raw(frame: &[u8]) -> bool {
     unsafe {
         if !NIC.ready || frame.len() + VIRTIO_NET_HDR_SIZE_V0 > BUF_SIZE { return false; }
+        while NIC.tx_inflight >= QUEUE_LEN as u16 { process_tx_used(); }
         let base = NIC.base;
         let idx = NIC.tx_next % QUEUE_LEN;
         // Legacy virtio-net requires a 10-byte virtio_net_hdr before the Ethernet frame
@@ -188,6 +193,7 @@ pub fn send_raw(frame: &[u8]) -> bool {
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         io::outw(base + IO_QUEUE_NOTIFY, TX_QUEUE);
         NIC.tx_next = idx.wrapping_add(1);
+        NIC.tx_inflight += 1;
         true
     }
 }
@@ -201,6 +207,8 @@ pub fn recv_raw(buf: &mut [u8]) -> usize {
         let slot = NIC.rx_used as usize % QUEUE_LEN;
         let elem = *used_elem_ptr(v, slot);
         let id = elem[0] as usize;
+        // Bounds check: reject invalid descriptor IDs from device
+        if id >= QUEUE_LEN { NIC.rx_used += 1; return 0; }
         let len = elem[1] as usize;
         let data_start = NIC.hdr_size;
         let data_len = if len > data_start { len - data_start } else { 0 };
@@ -212,21 +220,35 @@ pub fn recv_raw(buf: &mut [u8]) -> usize {
         *desc_len(v, id) = BUF_SIZE as u32;
         *desc_flags(v, id) = VRING_DESC_F_WRITE;
         let old = *avail_idx_ptr(v);
-        *avail_ring_ptr(v, id % QUEUE_LEN) = id as u16;
+        *avail_ring_ptr(v, old as usize % QUEUE_LEN) = id as u16;
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         *avail_idx_ptr(v) = old.wrapping_add(1);
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         io::outw(NIC.base + IO_QUEUE_NOTIFY, RX_QUEUE);
+        process_tx_used();
         NIC.rx_used = NIC.rx_used.wrapping_add(1);
         len
+    }
+}
+pub fn rx_debug() -> (u16, u16) {
+    unsafe {
+        let v = &RX_VRING_PAGE.data as *const u8;
+        (*used_idx_ptr(v as *mut u8), NIC.rx_used)
     }
 }
 
 pub fn is_initialized() -> bool { unsafe { NIC.ready } }
 pub fn get_mac() -> net::MacAddress { unsafe { NIC.mac } }
-pub fn rx_debug() -> (u16, u16) {
+
+/// Process TX used ring to reclaim completed descriptors
+fn process_tx_used() {
     unsafe {
-        let v = &RX_VRING_PAGE.data as *const u8;
-        (*used_idx_ptr(v as *mut u8), NIC.rx_used)
+        let tv = &TX_VRING_PAGE.data as *const u8;
+        let tx_used = *used_idx_ptr(tv as *mut u8);
+        let tx_head = NIC.tx_next.wrapping_sub(NIC.tx_inflight as usize) as u16;
+        let tx_completed = tx_used.wrapping_sub(tx_head);
+        if tx_completed > 0 {
+            NIC.tx_inflight = NIC.tx_inflight.saturating_sub(tx_completed);
+        }
     }
 }

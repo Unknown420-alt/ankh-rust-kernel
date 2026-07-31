@@ -1,0 +1,10 @@
+{
+  // Oh-My-OpenCode Configuration
+  "team_mode": {
+    "enabled": true
+  },
+  "search_mode": {
+    "max_depth": 2
+  },
+  "auto_compress": true
+}

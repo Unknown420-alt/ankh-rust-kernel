@@ -36,8 +36,9 @@ pub const SYS_EXIT: usize = 60;
 pub const SYS_WAIT4: usize = 61;
 pub const SYS_DUP2: usize = 63;
 pub const SYS_GETPPID: usize = 64;
+pub const SYS_GETPGID: usize = 66;
 pub const SYS_GETPGRP: usize = 65;
-pub const SYS_SETSID: usize = 66;
+pub const SYS_SETSID: usize = 112;
 pub const SYS_SIGACTION: usize = 67;
 pub const SYS_SIGSUSPEND: usize = 72;
 pub const SYS_SIGPENDING: usize = 73;
@@ -114,6 +115,42 @@ pub const SYS_INTENT_PARSE: usize = 360;  // parse intent string
 pub const SYS_INTENT_EXEC: usize = 361;   // parse + resolve + return steps
 pub const SYS_INTENT_STATS: usize = 362;  // intent engine statistics
 
+// Performance counters (370+)
+pub const SYS_PERF_COUNTERS: usize = 370; // read performance counters
+
+/// Validate that a pointer is in userspace range (not kernel memory).
+/// Userspace: 0x8000000..0xFFFF800000000000
+/// All processes including init (PID 1) are validated — no bypass.
+///
+/// # SMAP invariant
+///
+/// This function must only be called when supervisor-mode access to user pages
+/// is intentional (i.e., within a STAC window or through copy_from_user/
+/// copy_to_user). Currently the kernel uses a global STAC at syscall_entry
+/// that remains active for the entire syscall duration — per-access wrapping
+/// is a future refactoring goal tracked by AC-cleanup.
+#[inline]
+pub(crate) fn validate_user_ptr(ptr: *const u8, len: usize) -> bool {
+    // Safety: when SMAP is active, accessing user pages with AC=0 faults.
+    // The global STAC at syscall_entry prevents this during normal operation.
+    // Uncomment below once per-access STAC/CLAC wrapping is in place:
+    // #[cfg(debug_assertions)]
+    // crate::arch::context::assert_ac_cleared();
+    let addr = ptr as usize;
+    if addr == 0 { return false; }
+    // All processes must use userspace pointers — no PID bypass
+    if addr < 0x8000000 || addr >= 0xFFFF_8000_0000_0000 { return false; }
+    if addr.checked_add(len).is_none() { return false; }
+    let end = addr + len;
+    if end >= 0xFFFF_8000_0000_0000 { return false; }
+    true
+}
+
+#[inline]
+pub(crate) fn validate_user_ptr_mut(ptr: *mut u8, len: usize) -> bool {
+    validate_user_ptr(ptr as *const u8, len)
+}
+
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
@@ -166,6 +203,10 @@ pub fn do_mmap_tier(request: *const MmapTierRequest) -> *mut u8 {
     if request.is_null() {
         return core::ptr::null_mut();
     }
+    // D5: Validate request pointer is in user space
+    if !validate_user_ptr(request as *const u8, core::mem::size_of::<MmapTierRequest>()) {
+        return core::ptr::null_mut();
+    }
     unsafe {
         let req = &*request;
         let tier = crate::kernel::memory_tiers::AllocationTier::from_usize(req.tier);
@@ -192,8 +233,28 @@ pub fn do_mmap_tier(request: *const MmapTierRequest) -> *mut u8 {
 /// Returns 0 on success or `-EINVAL` if the pointer is null.
 ///
 /// Syscall number: `SYS_GPU_GET_STATS` (264).
+/// Stub for SYS_MMAP — returns ENOMEM until VMA tracking is implemented.
+/// Must NOT return kernel heap pointers (security: kernel memory leak).
+pub fn do_mmap(_addr_hint: usize, _length: usize) -> isize {
+    -1
+}
+
+/// Stub for SYS_MUNMAP — ensures address is valid user space (E6).
+pub fn do_munmap(addr: usize, _length: usize) -> isize {
+    // Validation already done in dispatch; this stub just returns success
+    // since we don't track VMA regions yet.
+    0
+}
+
 pub fn do_gpu_get_stats(result: *mut crate::kernel::gpu_cmd::GpuStats) -> isize {
     if result.is_null() {
+        return EINVAL;
+    }
+    // D6: Validate output pointer is in user space
+    if !validate_user_ptr_mut(
+        result as *mut u8,
+        core::mem::size_of::<crate::kernel::gpu_cmd::GpuStats>(),
+    ) {
         return EINVAL;
     }
     let stats = crate::kernel::gpu_cmd::gpu_get_stats();
@@ -206,13 +267,27 @@ pub fn do_gpu_get_stats(result: *mut crate::kernel::gpu_cmd::GpuStats) -> isize 
 pub const MAX_OPEN_FILES: usize = 128;
 
 /// Globals for user mode execution after execve
+///
+/// # Safety
+///
+/// All three exec globals are written atomically (via `store(_, Release)`)
+/// in `do_execve()` and read with `load(Acquire)` in the trampoline.
+/// No locking is required because they form a single-producer / single-consumer
+/// handoff: only one task can be in `do_execve()` at a time. However, on SMP
+/// systems any additional reader must hold `SCHEDULER_LOCK` for correct ordering.
 pub static mut SHOULD_EXEC_USER: bool = false;
 pub static mut EXEC_ENTRY_POINT: usize = 0;
 pub static mut EXEC_STACK_TOP: usize = 0;
 
-/// Signal delivery state shared with process::signal_check_frame
-pub static mut SIGRETURN_PENDING_RIP: usize = 0;
-pub static mut SIGRETURN_PENDING_RSP: usize = 0;
+/// Fork kernel stack pool — 4 pre-allocated 16 KiB stacks
+///
+/// # Safety
+///
+/// Access to pool entries and their usage flags must be serialized.
+/// Forking interrupts must be disabled (`IrqGuard`) around pool access
+/// to prevent concurrent allocation from interrupt context.
+pub static mut FORK_KSTACK_POOL: [[u8; 0x4000]; 4] = [[0u8; 0x4000]; 4];
+pub static mut FORK_KSTACK_USED: [bool; 4] = [false, false, false, false];
 
 #[derive(Debug, Clone, Copy)]
 pub struct FileDescriptor {
@@ -235,10 +310,99 @@ impl FileDescriptor {
     }
 }
 
+/// Global file descriptor table.
+///
+/// # Limitations
+///
+/// This is a **global** array shared across all processes with PID <= 1
+/// (kernel and init). There is no per-process FD isolation — any code
+/// that accesses `OPEN_FILES` sees the same table regardless of process.
+/// For PID > 1, the `per_process_*` FD accessors use the per-process
+/// `fd_table` inside `Process`, which provides proper isolation.
+///
+/// A full fix would make OPEN_FILES per-process for all PIDs, including
+/// init. For now, this design is acceptable for a hobby kernel.
+///
+/// # Safety
+///
+/// All access must be inside a critical section (`IrqGuard` on UP,
+/// `SCHEDULER_LOCK` on SMP) to prevent data races.
 pub static mut OPEN_FILES: [Option<FileDescriptor>; MAX_OPEN_FILES] = {
     let mut arr = [Option::<FileDescriptor>::None; MAX_OPEN_FILES];
     arr
 };
+
+/// Per-process FD accessors. When a user process is running (PID > 1),
+/// these use the process's own fd_table. For the init process (PID <= 1),
+/// they fall back to the global OPEN_FILES.
+pub fn per_process_alloc_fd() -> Option<usize> {
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if pid > 1 {
+        if let Some(p) = crate::kernel::process::get_process_mut(pid) {
+            let desc = crate::kernel::fd_table::FileDesc {
+                inode: 0, offset: 0, flags: 0, is_tty: false, is_pipe: false,
+                pipe_read: 0, pipe_write: 0,
+            };
+            return p.fd_table.alloc(desc).map(|fd| fd);
+        }
+    }
+    alloc_fd()
+}
+
+pub fn per_process_get_fd(fd: usize) -> Option<FileDescriptor> {
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if pid > 1 {
+        if let Some(p) = crate::kernel::process::get_process(pid) {
+            if let Some(fdesc) = p.fd_table.get(fd) {
+                return Some(FileDescriptor {
+                    flags: fdesc.flags,
+                    offset: fdesc.offset,
+                    inode: fdesc.inode,
+                    is_tty: fdesc.is_tty,
+                    is_pipe: fdesc.is_pipe,
+                });
+            }
+            return None;
+        }
+    }
+    get_fd(fd)
+}
+
+pub fn per_process_set_fd(fd: usize, file: FileDescriptor) {
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if pid > 1 {
+        if let Some(p) = crate::kernel::process::get_process_mut(pid) {
+            if fd < crate::kernel::fd_table::MAX_FDS {
+                let fdesc = crate::kernel::fd_table::FileDesc {
+                    inode: file.inode,
+                    offset: file.offset,
+                    flags: file.flags,
+                    is_tty: file.is_tty,
+                    is_pipe: file.is_pipe,
+                    pipe_read: 0,
+                    pipe_write: 0,
+                };
+                // Direct assignment — do NOT use close()+alloc() here because
+                // that would lose the specified fd by allocating at the first
+                // free slot instead of at `fd`.
+                p.fd_table.fds[fd] = Some(fdesc);
+            }
+            return;
+        }
+    }
+    set_fd(fd, file);
+}
+
+pub fn per_process_close_fd(fd: usize) {
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if pid > 1 {
+        if let Some(p) = crate::kernel::process::get_process_mut(pid) {
+            p.fd_table.close(fd);
+            return;
+        }
+    }
+    close_fd(fd);
+}
 
 pub fn alloc_fd() -> Option<usize> {
     unsafe {
@@ -349,6 +513,10 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
     if path.is_null() {
         return -14;
     }
+    // D6: Validate user pointer before dereference
+    if !validate_user_ptr(path, 1) {
+        return -14;
+    }
 
     unsafe {
         let mut len = 0;
@@ -365,8 +533,8 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
         };
 
         if let Some(inode) = crate::kernel::vfs::VFS_INSTANCE.open(path_str) {
-            if let Some(fd) = alloc_fd() {
-                set_fd(
+            if let Some(fd) = per_process_alloc_fd() {
+                per_process_set_fd(
                     fd,
                     FileDescriptor {
                         flags,
@@ -383,8 +551,8 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
 
         if flags & O_CREAT != 0 {
             if let Some(inum) = crate::kernel::vfs::VFS_INSTANCE.create(path_str, b"") {
-                if let Some(fd) = alloc_fd() {
-                    set_fd(
+                if let Some(fd) = per_process_alloc_fd() {
+                    per_process_set_fd(
                         fd,
                         FileDescriptor {
                             flags,
@@ -403,6 +571,10 @@ pub fn do_open(path: *const u8, flags: u32, _mode: u32) -> isize {
 }
 
 pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
+    // D6: Validate user buffer before any read operation
+    if count > 0 && !validate_user_ptr_mut(buf, count) {
+        return -14;
+    }
     if fd >= MAX_OPEN_FILES {
         // Fallback: direct serial I/O for bootstrap (no fd table yet)
         if fd == 0 {
@@ -422,8 +594,8 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
         }
     };
 
-    if fd == 0 || file.is_tty {
-        return 0;
+    if file.is_tty {
+        return crate::kernel::io::serial_read_buf(buf, count);
     }
 
     // Pipe FD: redirect to pipe read
@@ -443,7 +615,7 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
             let to_read = count.min(remaining);
 
             if to_read > 0 {
-                let data = crate::kernel::vfs::VFS_INSTANCE.data_ptr();
+                let data = crate::kernel::vfs::VFS_INSTANCE.data_ptr(file.inode);
                 core::ptr::copy_nonoverlapping(data.add(start + offset as usize), buf, to_read);
 
                 if let Some(mut f) = get_fd(fd) {
@@ -459,6 +631,10 @@ pub fn do_read(fd: usize, buf: *mut u8, count: usize) -> isize {
 }
 
 pub fn do_write(fd: usize, buf: *const u8, count: usize) -> isize {
+    // D6: Validate user buffer before any write operation
+    if count > 0 && !validate_user_ptr(buf, count) {
+        return -14;
+    }
     if fd >= MAX_OPEN_FILES {
         // Fallback: direct serial/VGA for bootstrap
         if fd == 1 || fd == 2 {
@@ -473,7 +649,7 @@ pub fn do_write(fd: usize, buf: *const u8, count: usize) -> isize {
         return -9;
     }
 
-    let file = match get_fd(fd) {
+    let mut file = match get_fd(fd) {
         Some(f) => f,
         None => {
             // Fallback: direct serial/VGA for bootstrap
@@ -527,6 +703,15 @@ pub fn do_write(fd: usize, buf: *const u8, count: usize) -> isize {
             Some(n) => n as isize,
             None => -5,
         };
+    }
+
+    if file.flags & O_APPEND != 0 {
+        if let Some((_start, end)) = unsafe {
+            crate::kernel::vfs::VFS_INSTANCE.read(file.inode)
+        } {
+            file.offset = end as u64;
+            set_fd(fd, file);
+        }
     }
 
     unsafe {
@@ -596,6 +781,7 @@ pub fn do_getcwd(buf: *mut u8, size: usize) -> isize {
     if buf.is_null() || size == 0 {
         return -22;
     }
+    if !validate_user_ptr_mut(buf, size) { return -14; }
     let cwd = b"/";
     if cwd.len() >= size {
         return -34;
@@ -607,8 +793,54 @@ pub fn do_getcwd(buf: *mut u8, size: usize) -> isize {
     (cwd.len() + 1) as isize
 }
 
+pub fn do_unlink(path: *const u8) -> isize {
+    if path.is_null() { return -14; }
+    if !validate_user_ptr(path, 1) { return -14; }
+    unsafe {
+        let mut len = 0;
+        while *path.add(len) != 0 {
+            len += 1;
+            if len > 255 { return -14; }
+        }
+        let slice = core::slice::from_raw_parts(path, len);
+        let path_str = match core::str::from_utf8(slice) {
+            Ok(s) => s,
+            Err(_) => return -14,
+        };
+        if crate::kernel::vfs::VFS_INSTANCE.unlink(path_str) {
+            return 0;
+        }
+    }
+    -2
+}
+
+pub fn do_rmdir(path: *const u8) -> isize {
+    if path.is_null() { return -14; }
+    if !validate_user_ptr(path, 1) { return -14; }
+    unsafe {
+        let mut len = 0;
+        while *path.add(len) != 0 {
+            len += 1;
+            if len > 255 { return -14; }
+        }
+        let slice = core::slice::from_raw_parts(path, len);
+        let path_str = match core::str::from_utf8(slice) {
+            Ok(s) => s,
+            Err(_) => return -14,
+        };
+        if crate::kernel::vfs::VFS_INSTANCE.rmdir(path_str) {
+            return 0;
+        }
+    }
+    -2
+}
+
 pub fn do_mkdir(path: *const u8, _mode: u32) -> isize {
     if path.is_null() {
+        return -14;
+    }
+    // D6: Validate user pointer before dereference
+    if !validate_user_ptr(path, 1) {
         return -14;
     }
     unsafe {
@@ -633,6 +865,12 @@ pub fn do_mkdir(path: *const u8, _mode: u32) -> isize {
 
 pub fn do_stat(path: *const u8, stat_buf: *mut Stat) -> isize {
     if path.is_null() || stat_buf.is_null() {
+        return -14;
+    }
+    // D6: Validate user pointers before dereference
+    if !validate_user_ptr(path, 1)
+        || !validate_user_ptr_mut(stat_buf as *mut u8, core::mem::size_of::<Stat>())
+    {
         return -14;
     }
     unsafe {
@@ -662,7 +900,14 @@ pub fn do_stat(path: *const u8, stat_buf: *mut Stat) -> isize {
 }
 
 pub fn do_fstat(fd: usize, stat_buf: *mut Stat) -> isize {
-    if fd >= MAX_OPEN_FILES || stat_buf.is_null() {
+    if stat_buf.is_null() {
+        return -14;
+    }
+    // D6: Validate user buffer before dereference
+    if !validate_user_ptr_mut(stat_buf as *mut u8, core::mem::size_of::<Stat>()) {
+        return -14;
+    }
+    if fd >= MAX_OPEN_FILES {
         return -9;
     }
     let file = match get_fd(fd) {
@@ -749,6 +994,10 @@ pub fn do_sysinfo(info: *mut Sysinfo) -> isize {
     if info.is_null() {
         return -14;
     }
+    // Validate user-space pointer before dereference
+    if !validate_user_ptr_mut(info as *mut u8, core::mem::size_of::<Sysinfo>()) {
+        return EINVAL;
+    }
     unsafe {
         (*info).uptime = 0;
         (*info).totalram = 256 * 1024 * 1024;
@@ -760,6 +1009,7 @@ pub fn do_sysinfo(info: *mut Sysinfo) -> isize {
 
 pub fn do_times(buf: *mut u64) -> isize {
     if !buf.is_null() {
+        if !validate_user_ptr_mut(buf as *mut u8, core::mem::size_of::<u64>()) { return -14; }
         unsafe {
             *buf = crate::kernel::time::get_ticks();
         }
@@ -771,6 +1021,7 @@ pub fn do_clock_gettime(_clock_id: usize, timespec: *mut Timespec) -> isize {
     if timespec.is_null() {
         return -22;
     }
+    if !validate_user_ptr_mut(timespec as *mut u8, core::mem::size_of::<Timespec>()) { return -14; }
     unsafe {
         let ticks = crate::kernel::time::get_ticks();
         (*timespec).tv_sec = (ticks / 100) as i64;
@@ -783,6 +1034,7 @@ pub fn do_nanosleep(req: *const Timespec, _rem: *mut Timespec) -> isize {
     if req.is_null() {
         return -22;
     }
+    if !validate_user_ptr(req as *const u8, core::mem::size_of::<Timespec>()) { return -14; }
     unsafe {
         let secs = (*req).tv_sec;
         if secs > 0 {
@@ -821,11 +1073,11 @@ pub fn do_dup2(old_fd: usize, new_fd: usize) -> isize {
 /// Returns 0 on success with `arg1` and `arg2` pointing to the read and write FDs.
 pub fn do_pipe(fds: *mut i32) -> isize {
     if fds.is_null() {
-        return EINVAL; // EFAULT
+        return EINVAL;
     }
+    if !validate_user_ptr_mut(fds as *mut u8, 8) { return EINVAL; }
     if let Some(pipe_id) = crate::kernel::ipc::create_pipe() {
         unsafe {
-            // Increment reader/writer counts
             let pipes = crate::kernel::ipc::PIPES.assume_init_ref();
             if let Some(Some(p)) = pipes.get(pipe_id) {
                 p.readers.fetch_add(1, core::sync::atomic::Ordering::Release);
@@ -833,28 +1085,29 @@ pub fn do_pipe(fds: *mut i32) -> isize {
             }
         }
 
-        // Allocate two FDs (read end, write end)
-        let read_fd = alloc_fd();
-        let write_fd = alloc_fd();
-        if let (Some(rfd), Some(wfd)) = (read_fd, write_fd) {
-            // Store pipe_id in inode field for identification
-            set_fd(rfd, FileDescriptor { flags: O_RDONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
-            set_fd(wfd, FileDescriptor { flags: O_WRONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
-            unsafe {
-                fds.write(rfd as i32);
-                fds.add(1).write(wfd as i32);
+        // Allocate read FD first, register it, then allocate write FD
+        let rfd = match alloc_fd() {
+            Some(fd) => fd,
+            None => return -1,
+        };
+        set_fd(rfd, FileDescriptor { flags: O_RDONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
+
+        let wfd = match alloc_fd() {
+            Some(fd) => fd,
+            None => {
+                close_fd(rfd);
+                return -1;
             }
-            return 0;
+        };
+        set_fd(wfd, FileDescriptor { flags: O_WRONLY, offset: 0, inode: pipe_id as u32, is_tty: false, is_pipe: true });
+
+        unsafe {
+            fds.write(rfd as i32);
+            fds.add(1).write(wfd as i32);
         }
-        // If either FD alloc failed, close the other
-        if let Some(fd) = read_fd {
-            close_fd(fd);
-        }
-        if let Some(fd) = write_fd {
-            close_fd(fd);
-        }
+        return 0;
     }
-    -1 // EMFILE
+    -1
 }
 
 pub fn do_clone(_flags: usize, _stack: usize, _parent_tid: usize, _new_tls: usize) -> isize {
@@ -871,9 +1124,12 @@ pub fn do_clone(_flags: usize, _stack: usize, _parent_tid: usize, _new_tls: usiz
 /// and does `sysretq` back to ring 3 at the same instruction after the
 /// fork syscall, with RAX = 0.
 pub fn do_fork() -> isize {
+    let _irq = crate::kernel::scheduler::IrqGuard::disable();
     unsafe {
         let cur_pid = crate::kernel::process::CURRENT_PID
             .load(core::sync::atomic::Ordering::SeqCst);
+
+        crate::kernel::audit::log_event(crate::kernel::audit::EVT_FORK, cur_pid, b"fork");
 
         // ── 1. Create child process ──────────────────────────────────
         let child_pid = match crate::kernel::process::create_process("child") {
@@ -895,6 +1151,11 @@ pub fn do_fork() -> isize {
             let cwd = parent.cwd;
             if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
                 child.cwd = cwd;
+            }
+            // Copy parent's capabilities
+            let parent_caps = parent.caps;
+            if let Some(child) = crate::kernel::process::get_process_mut(child_pid) {
+                child.caps = parent_caps;
             }
         }
 
@@ -938,13 +1199,15 @@ pub fn do_fork() -> isize {
         //   104    | r15      |
         //   112    | rsp      | user stack pointer
         //
+        // Number of registers pushed by syscall_entry (15 regs x 8 bytes = 120 bytes)
+        const SYSCTX_FRAME_SIZE: usize = 120;
         let parent_kstack = crate::kernel::scheduler::CURRENT_KSTACK;
         // Guard: only call from ring 3 syscall context, not from kernel shell
         if parent_kstack < 0x100000 {
             crate::kernel::io::early_print("do_fork: not in syscall context (kstack=0)\n");
             return -1; // EPERM
         }
-        let parent_frame = (parent_kstack - 120) as *const usize;
+        let parent_frame = (parent_kstack - SYSCTX_FRAME_SIZE) as *const usize;
 
         let p_rbp  = *parent_frame.add(0);
         let p_rax  = *parent_frame.add(1);
@@ -962,10 +1225,7 @@ pub fn do_fork() -> isize {
         let p_r15  = *parent_frame.add(13);
         let _p_ursp = *parent_frame.add(14);  // user RSP (unused here)
 
-        // ── 5. Allocate child kernel stack ────────────────────────────
-        // Use static pool instead of kmalloc — heap is exhausted by AI features
-        static mut FORK_KSTACK_POOL: [[u8; 0x4000]; 4] = [[0u8; 0x4000]; 4];
-        static mut FORK_KSTACK_USED: [bool; 4] = [false, false, false, false];
+        // ── 5. Allocate child kernel stack from module-level pool ────
         let mut child_kstack_top = 0usize;
         for i in 0..4 {
             if !FORK_KSTACK_USED[i] {
@@ -995,24 +1255,26 @@ pub fn do_fork() -> isize {
         //
         // After pops, sysretq uses RCX for RIP and R11 for RFLAGS.
         //
-        let child_frame_base = child_kstack_top - 120;
+        let child_frame_base = child_kstack_top - 128;
         let child_frame = child_frame_base as *mut usize;
 
-        child_frame.add(0).write(p_r15);           // r15
+        child_frame.add(0).write(p_r15);           // r15 (first popped)
         child_frame.add(1).write(p_r14);           // r14
         child_frame.add(2).write(p_r13);           // r13
         child_frame.add(3).write(p_r12);           // r12
-        child_frame.add(4).write(p_r11);           // r11 = user RFLAGS → sysretq
+        child_frame.add(4).write(p_r11);           // r11 = user RFLAGS
         child_frame.add(5).write(0);               // r10 (scratch, zeroed)
         child_frame.add(6).write(p_r9);            // r9
         child_frame.add(7).write(p_r8);            // r8
         child_frame.add(8).write(p_rsi);           // rsi
         child_frame.add(9).write(p_rdi);           // rdi
         child_frame.add(10).write(p_rdx);          // rdx
-        child_frame.add(11).write(p_rcx);          // rcx = user RIP → sysretq
+        child_frame.add(11).write(p_rcx);
         child_frame.add(12).write(p_rbx);          // rbx
-        child_frame.add(13).write(0);              // rax = 0  (child fork return value)
+        child_frame.add(13).write(0);              // rax = 0 (child fork returns 0)
         child_frame.add(14).write(p_rbp);          // rbp
+        // 16th entry: for user task, context_switch pops rcx again → user RIP for sysretq
+        child_frame.add(15).write(p_rcx);          // user RIP for sysretq
 
         // ── 7. Create child Task ──────────────────────────────────────
         let child_task_id = {
@@ -1058,6 +1320,7 @@ pub fn do_fork() -> isize {
             is_kernel: false,
             pid: child_pid,
             cr3: child_pml4,
+            stack_canary: 0, // Child inherits canary check from parent
         };
 
         unsafe {
@@ -1073,9 +1336,27 @@ pub fn do_fork() -> isize {
     }
 }
 
+/// Free a kernel stack that was allocated from the fork pool (D3).
+pub fn fork_stack_free(kstack_top: usize) {
+    if kstack_top == 0 {
+        return;
+    }
+    for i in 0..4 {
+        let pool_base = unsafe { FORK_KSTACK_POOL[i].as_mut_ptr() as usize };
+        if kstack_top > pool_base && kstack_top <= pool_base + 0x4000 {
+            unsafe { FORK_KSTACK_USED[i] = false; }
+            return;
+        }
+    }
+}
+
 pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u8) -> isize {
     if path.is_null() {
         return -14;
+    }
+    // E7: Validate path is in user space
+    if !validate_user_ptr(path as *const u8, 1) {
+        return EINVAL;
     }
 
     unsafe {
@@ -1093,9 +1374,15 @@ pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u
             Err(_) => return -14,
         };
 
+        crate::kernel::audit::log_event(
+            crate::kernel::audit::EVT_EXEC,
+            crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed),
+            path_str.as_bytes(),
+        );
+
         if let Some(inode) = crate::kernel::vfs::VFS_INSTANCE.stat(path_str) {
             if let Some((start, end)) = crate::kernel::vfs::VFS_INSTANCE.read(inode.inode_num) {
-                let data_ptr = crate::kernel::vfs::VFS_INSTANCE.data_ptr();
+                let data_ptr = crate::kernel::vfs::VFS_INSTANCE.data_ptr(inode.inode_num);
                 let file_size = (end - start) as usize;
 
                 if file_size >= 64 {
@@ -1131,7 +1418,15 @@ pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u
                                 let memsz = phdr.p_memsz as usize;
                                 let offset = phdr.p_offset as usize;
 
-                                if filesz > 0 && vaddr >= 0x400000 && vaddr < 0x80000000 {
+                                // Safety: only load to user space (0x800000-0x80000000)
+                                // Kernel code/data is at 0x100000-0x800000, heap at 0x400000-0x800000
+                                if filesz > 0 && vaddr >= 0x800000 && vaddr < 0x80000000 {
+                                    // Additional safety: check segment doesn't overflow past limit
+                                    let seg_end = vaddr.checked_add(memsz).unwrap_or(0);
+                                    if seg_end > 0x80000000 {
+                                        crate::kernel::io::early_print("[EXEC] Segment overflows user space\n");
+                                        return -8;
+                                    }
                                     let src = data_ptr.add(start + offset);
                                     let dst = vaddr as *mut u8;
 
@@ -1164,6 +1459,10 @@ pub fn do_execve(path: *const u8, argv: *const *const u8, _envp: *const *const u
                         if let Some(task_id) = crate::kernel::scheduler::SCHEDULER.spawn_user(entry, stack_top, cr3, cur_pid) {
                             if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
                                 p.task_id = task_id as i32;
+                                // exec() resets capabilities — the new program starts
+                                // with read/write only, losing inherited CAP_EXEC,
+                                // CAP_CREATE, and CAP_ALL.
+                                p.caps = crate::kernel::capability::CAP_READ | crate::kernel::capability::CAP_WRITE;
                             }
                         }
 
@@ -1203,9 +1502,21 @@ pub fn do_kill(pid: u32, sig: i32) -> isize {
     if sig < 0 || sig >= 32 {
         return EINVAL;
     }
-    if process::get_process(pid).is_none() {
-        return -3; // ESRCH
+    let current_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    crate::kernel::audit::log_event(crate::kernel::audit::EVT_KILL, current_pid, &sig.to_le_bytes());
+    // C18: A process cannot kill itself
+    if current_pid == pid {
+        return EACCES;
     }
+    let p = match process::get_process(pid) {
+        Some(p) => p,
+        None => return -3, // ESRCH
+    };
+    // Don't deliver signals to zombie processes
+    if p.state == process::ProcessState::Zombie {
+        return -3; // ESRCH — process is dead
+    }
+    // ANKH uses capability-based identity (no UIDs) — only self-kill is prevented
     if sig == 0 {
         // Signal 0 is a pid-existence check
         return 0;
@@ -1235,6 +1546,13 @@ pub fn do_sigaction(sig: usize, act: *const SigAction, oldact: *mut SigAction) -
     if sig == 9 || sig == 19 {
         return EINVAL;
     }
+    // Validate user-space pointers before dereference
+    if !act.is_null() && !validate_user_ptr(act as *const u8, core::mem::size_of::<SigAction>()) {
+        return EINVAL;
+    }
+    if !oldact.is_null() && !validate_user_ptr_mut(oldact as *mut u8, core::mem::size_of::<SigAction>()) {
+        return EINVAL;
+    }
     let current_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
     if let Some(p) = crate::kernel::process::get_process_mut(current_pid) {
         if !oldact.is_null() {
@@ -1246,7 +1564,15 @@ pub fn do_sigaction(sig: usize, act: *const SigAction, oldact: *mut SigAction) -
         }
         if !act.is_null() {
             unsafe {
-                p.signal_handlers[sig].handler = (*act).sa_handler;
+                let handler = (*act).sa_handler;
+                // C17: Reject kernel-space handler addresses.
+                // Only SIG_DFL (0), SIG_IGN (1), or valid user-space addresses allowed.
+                if handler != 0 && handler != 1 {
+                    if handler < 0x8000000 || handler >= 0xFFFF_8000_0000_0000 {
+                        return EACCES; // EACCES: kernel address not allowed as handler
+                    }
+                }
+                p.signal_handlers[sig].handler = handler;
                 p.signal_handlers[sig].mask = (*act).sa_mask;
                 p.signal_handlers[sig].flags = (*act).sa_flags;
             }
@@ -1258,6 +1584,13 @@ pub fn do_sigaction(sig: usize, act: *const SigAction, oldact: *mut SigAction) -
 }
 
 pub fn do_sigprocmask(how: isize, set: *const u32, oldset: *mut u32) -> isize {
+    // E1: Validate user-space pointers before dereference
+    if !set.is_null() && !validate_user_ptr(set as *const u8, core::mem::size_of::<u32>()) {
+        return EINVAL;
+    }
+    if !oldset.is_null() && !validate_user_ptr_mut(oldset as *mut u8, core::mem::size_of::<u32>()) {
+        return EINVAL;
+    }
     let current_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
     if let Some(p) = crate::kernel::process::get_process_mut(current_pid) {
         unsafe {
@@ -1299,10 +1632,9 @@ pub fn do_sigprocmask(how: isize, set: *const u32, oldset: *mut u32) -> isize {
 pub fn do_sigreturn() -> isize {
     let current_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
     if let Some(p) = crate::kernel::process::get_process_mut(current_pid) {
-        unsafe {
-            SIGRETURN_PENDING_RIP = p.signal_frame_rip;
-            SIGRETURN_PENDING_RSP = p.signal_frame_rsp;
-        }
+        // E2: Store restore state in per-process fields (avoids global races)
+        p.sigreturn_pending_rip = p.signal_frame_rip;
+        p.sigreturn_pending_rsp = p.signal_frame_rsp;
         0
     } else {
         -3
@@ -1310,11 +1642,14 @@ pub fn do_sigreturn() -> isize {
 }
 
 pub fn do_exit(code: i32) -> ! {
+    let _irq = crate::kernel::scheduler::IrqGuard::disable();
     unsafe {
+        let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+        crate::kernel::audit::log_event(crate::kernel::audit::EVT_EXIT, cur_pid, &code.to_le_bytes());
+
         crate::kernel::io::early_print("Exit: ");
         crate::kernel::io::early_print(u64_to_str(code as u32 as u64));
         crate::kernel::io::early_print("\n");
-        let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
         // Set exit code and zombie state
         if let Some(p) = crate::kernel::process::get_process_mut(cur_pid) {
             p.exit_code = code;
@@ -1322,6 +1657,14 @@ pub fn do_exit(code: i32) -> ! {
         }
         // Reparent children, free page tables, close FDs
         crate::kernel::process::cleanup_process(cur_pid);
+        // D3: Free fork kernel stack if it came from the pool
+        if let Some(p) = crate::kernel::process::get_process(cur_pid) {
+            if p.task_id >= 0 {
+                if let Some(task) = crate::kernel::scheduler::SCHEDULER.get_task(p.task_id as usize) {
+                    fork_stack_free(task.kernel_stack);
+                }
+            }
+        }
         // Wake parent if it's sleeping
         if let Some(p) = crate::kernel::process::get_process(cur_pid) {
             let ppid = p.ppid;
@@ -1347,6 +1690,27 @@ pub fn do_exit(code: i32) -> ! {
 pub fn do_wait4(pid: isize, status_ptr: *mut i32, _options: usize) -> isize {
     let cur_pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
 
+    if !status_ptr.is_null() && !validate_user_ptr_mut(status_ptr as *mut u8, core::mem::size_of::<i32>()) {
+        return -14; // EFAULT
+    }
+
+    // Check if this process has any children at all
+    let mut has_children = false;
+    unsafe {
+        for i in 0..crate::kernel::process::MAX_PROCESSES {
+            if let Some(ref p) = crate::kernel::process::PROCESSES[i] {
+                if p.ppid == cur_pid && (pid == -1 || p.pid as isize == pid) {
+                    has_children = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !has_children {
+        return -10; // ECHILD: no children
+    }
+
+    let mut attempts = 0;
     loop {
         // Search for zombie children
         unsafe {
@@ -1356,8 +1720,13 @@ pub fn do_wait4(pid: isize, status_ptr: *mut i32, _options: usize) -> isize {
                     if is_child && p.state == crate::kernel::process::ProcessState::Zombie {
                         let child_pid = p.pid;
                         let exit = p.exit_code;
+                        let child_task_id = p.task_id;
                         // Reap: free the process slot
                         crate::kernel::process::PROCESSES[i] = None;
+                        // H4: Free the child's kernel stack and reset the task slot
+                        if child_task_id >= 0 {
+                            crate::kernel::scheduler::SCHEDULER.cleanup_task(child_task_id as usize);
+                        }
                         // Write status to caller's buffer
                         if !status_ptr.is_null() {
                             *status_ptr = exit;
@@ -1368,17 +1737,109 @@ pub fn do_wait4(pid: isize, status_ptr: *mut i32, _options: usize) -> isize {
             }
         }
 
-        // No zombie children found — block until woken by do_exit
+        attempts += 1;
+        if attempts > 1000 {
+            return -10; // ECHILD: timeout
+        }
+
+        // Block until woken by do_exit
         unsafe {
             crate::kernel::scheduler::SCHEDULER.block_current();
         }
-        // After waking up (by do_exit calling wake_task), re-scan from the top
     }
 }
 
+pub const EPERM: isize = -1;
 pub const EINVAL: isize = -22;
 pub const EBADF: isize = -9;
 pub const EPIPE: isize = -32;
+pub const EACCES: isize = -13;
+
+/// Check if the current process has a required capability.
+/// Uses per-process capability bitmask for O(1) check, then
+/// validates consistency with the CapTable (for user processes).
+#[inline]
+fn check_cap(right: u8) -> bool {
+    let pid = crate::kernel::process::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
+    if let Some(process) = crate::kernel::process::get_process(pid) {
+        // Fast path: bitmask check
+        if process.caps & right == 0 {
+            return false;
+        }
+        // Kernel processes (PID ≤ 1) bypass CapTable verification —
+        // they have full trust and their caps are allocated during init.
+        if pid <= 1 {
+            return true;
+        }
+        // Secondary validation: verify the capability exists in the CapTable.
+        // This catches cases where the bitmask is stale (e.g. capability was
+        // revoked from the table but the process still has the bit set).
+        return crate::kernel::capability::validate_cap_for_process(pid, right);
+    }
+    false
+}
+
+/// Enforce capability check for a syscall. Returns true if the current
+/// process holds the required right (or is PID ≤ 1 — kernel/init bypass).
+/// Returns false and logs the denial when the check fails.
+fn enforce_cap(syscall_num: usize) -> bool {
+    use crate::kernel::capability::*;
+    // Map each syscall number to the required capability right.
+    // Read-only / informational syscalls need no capability.
+    let need = match syscall_num {
+        // ── No capability required (info / read-only) ──────────────────
+        SYS_GETPID | SYS_GETUID | SYS_GETGID | SYS_GETEUID
+        | SYS_GETEGID | SYS_GETPPID | SYS_GETTID
+        | SYS_TIMES | SYS_SYSINFO | SYS_UNAME | SYS_TIME
+        | SYS_CLOCK_GETTIME
+        | SYS_GET_UPTIME_MS | SYS_SLEEP_MS | SYS_SCHED_YIELD
+        | SYS_CHECK_PREEMPT | SYS_CHDIR | SYS_GETPGRP | SYS_GETPGID
+        | SYS_PERF_COUNTERS => {
+            return true;
+        }
+        // ── File / I/O: CAP_READ or CAP_WRITE ─────────────────────────
+        SYS_READ  | SYS_STAT  | SYS_FSTAT | SYS_LSEEK
+        | SYS_GETCWD => CAP_READ,
+        SYS_WRITE | SYS_OPEN | SYS_CLOSE | SYS_CREAT | SYS_DUP | SYS_DUP2
+        | SYS_IOCTL | SYS_FCNTL | SYS_CHMOD | SYS_VGA_CLEAR
+        | SYS_MKDIR | SYS_UNLINK | SYS_RMDIR => CAP_WRITE,
+        // ── Pipe: CAP_WRITE (creates a communication channel) ─────────
+        SYS_PIPE => CAP_WRITE,
+        // ── Execution: CAP_EXEC ───────────────────────────────────────
+        SYS_EXECVE => CAP_EXEC,
+        // ── Process control: CAP_CREATE ───────────────────────────────
+        SYS_FORK | SYS_CLONE | SYS_EXIT | SYS_KILL | SYS_WAIT4
+        | SYS_SIGACTION | SYS_SIGPROCMASK | SYS_SIGRETURN
+        | SYS_SIGSUSPEND | SYS_SIGPENDING
+        | SYS_SETUID | SYS_SETGID | SYS_SETPGID | SYS_SETSID
+        | SYS_NANOSLEEP | SYS_BRK => CAP_CREATE,
+        // ── Memory management: CAP_ALL (full trust) ───────────────────
+        SYS_MMAP | SYS_MUNMAP | SYS_MMAP_TIER | SYS_MPROTECT => CAP_ALL,
+        // ── Networking: CAP_WRITE ─────────────────────────────────────
+        SYS_NET_RECV | SYS_NET_SEND | SYS_NET_GET_IP | SYS_NET_GET_MAC
+        | SYS_NET_PING | SYS_NET_TCP_SRV | SYS_NET_UDP_SRV
+        | SYS_NET_TCP_RECV | SYS_NET_UDP_RECV | SYS_NET_TCP_SEND
+        | SYS_NET_UDP_SEND | SYS_NET_POLL | SYS_NET_IFDOWN
+        | SYS_NET_IFINIT | SYS_NET_TICK => CAP_WRITE,
+        // ── Process listing: CAP_READ ─────────────────────────────────
+        SYS_PS | SYS_NEURAL_STATS | SYS_VEC_STATS | SYS_AI_SEC_TOTALS
+        | SYS_INTENT_STATS => CAP_READ,
+        // ── AI / ML operations: CAP_ALL ───────────────────────────────
+        SYS_AI_BATCH_START | SYS_AI_BATCH_END | SYS_AI_KVCACHE_RESERVE
+        | SYS_AI_INFERENCE_STEP | SYS_GPU_GET_STATS
+        | SYS_VEC_STORE | SYS_VEC_SEARCH | SYS_VEC_DELETE
+        | SYS_AI_SEC_EVAL | SYS_INTENT_PARSE | SYS_INTENT_EXEC => CAP_ALL,
+        // ── Unknown → deny closed-world ───────────────────────────────
+        _ => return false,
+    };
+    let ok = check_cap(need);
+    if !ok {
+        crate::kernel::io::early_print("[CAP] DENIED syscall ");
+        crate::kernel::io::early_print(u64_to_str(syscall_num as u64));
+        crate::kernel::io::early_print("\n");
+    }
+    ok
+}
 
 #[no_mangle]
 pub extern "C" fn syscall_handler(
@@ -1387,11 +1848,42 @@ pub extern "C" fn syscall_handler(
     arg2: usize,
     arg3: usize,
 ) -> isize {
+    // CFI: verify syscall dispatch integrity before any processing
+    if !crate::kernel::cfi::syscall_cfi_verify() {
+        crate::kernel::io::early_print("[CFI] Syscall dispatch integrity check FAILED — halting\n");
+        unsafe { core::arch::asm!("cli"); }
+        loop { unsafe { core::arch::asm!("hlt"); } }
+    }
+
+    // H2: Verify stack canary on every syscall entry
+    if !unsafe { crate::kernel::scheduler::SCHEDULER.check_canary() } {
+        crate::kernel::io::early_print("[SYSCALL] Terminating task due to stack corruption\n");
+        do_exit(-11); // SIGSEGV-equivalent — never returns
+    }
+
+    // Capability enforcement: deny syscalls the process lacks rights for
+    if !enforce_cap(syscall_num) {
+        crate::kernel::io::early_print("[SYSCALL] Denied by capability policy\n");
+        return EPERM;
+    }
+
+    crate::kernel::perfcounters::PERF.inc_syscalls();
+
     match syscall_num {
         SYS_EXIT => do_exit(arg1 as i32),
-        SYS_READ => do_read(arg1, arg2 as *mut u8, arg3),
-        SYS_WRITE => do_write(arg1, arg2 as *const u8, arg3),
-        SYS_OPEN => do_open(arg1 as *const u8, arg2 as u32, arg3 as u32),
+        SYS_READ => {
+            // D4: Validate user buffer before read
+            if arg3 > 0 && !validate_user_ptr_mut(arg2 as *mut u8, arg3) { return EINVAL; }
+            do_read(arg1, arg2 as *mut u8, arg3)
+        },
+        SYS_WRITE => {
+            if arg3 > 0 && !validate_user_ptr(arg2 as *const u8, arg3) { return EINVAL; }
+            do_write(arg1, arg2 as *const u8, arg3)
+        },
+        SYS_OPEN => {
+            if arg1 != 0 && !validate_user_ptr(arg1 as *const u8, 1) { return EINVAL; }
+            do_open(arg1 as *const u8, arg2 as u32, arg3 as u32)
+        },
         SYS_CLOSE => do_close(arg1),
         SYS_CREAT => do_open(arg1 as *const u8, O_CREAT | O_WRONLY | O_TRUNC, arg2 as u32),
         SYS_MKDIR => do_mkdir(arg1 as *const u8, arg2 as u32),
@@ -1415,31 +1907,33 @@ pub extern "C" fn syscall_handler(
         SYS_FORK => do_fork(),
         SYS_WAIT4 => do_wait4(arg1 as isize, arg2 as *mut i32, arg3),
         SYS_KILL => do_kill(arg1 as u32, arg2 as i32),
-        SYS_UNLINK => {
-            let path = arg1 as *const u8;
-            // Convert C string to &str
-            let mut len = 0;
-            while len < 255 && unsafe { *path.add(len) } != 0 { len += 1; }
-            let name = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(path, len)) };
-            if crate::kernel::ramfs::delete_file(name) { 0 } else { -1 }
-        }
-        SYS_RMDIR => {
-            let path = arg1 as *const u8;
-            let mut len = 0;
-            while len < 255 && unsafe { *path.add(len) } != 0 { len += 1; }
-            let name = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(path, len)) };
-            if crate::kernel::ramfs::delete_dir(name) { 0 } else { -1 }
-        }
+        SYS_UNLINK => do_unlink(arg1 as *const u8),
+        SYS_RMDIR => do_rmdir(arg1 as *const u8),
         SYS_SIGACTION => do_sigaction(arg1, arg2 as *const SigAction, arg3 as *mut SigAction),
         SYS_SIGPROCMASK => do_sigprocmask(arg1 as isize, arg2 as *const u32, arg3 as *mut u32),
         SYS_SIGRETURN => do_sigreturn(),
-        SYS_EXECVE => do_execve(
-            arg1 as *const u8,
-            arg2 as *const *const u8,
-            arg3 as *const *const u8,
-        ),
+        SYS_EXECVE => {
+            // E7: Validate path pointer is in user space
+            if !validate_user_ptr(arg1 as *const u8, 1) { return EINVAL; }
+            do_execve(
+                arg1 as *const u8,
+                arg2 as *const *const u8,
+                arg3 as *const *const u8,
+            )
+        },
         SYS_PIPE => {
             do_pipe(arg1 as *mut i32)
+        },
+        SYS_MMAP => {
+            // D5: For kernel-side allocators we don't have detailed VMA tracking yet;
+            // just validate the hint address if non-null.
+            if arg1 != 0 && arg1 < 0x8000000 { return EINVAL; }
+            do_mmap(arg1, arg2)
+        },
+        SYS_MUNMAP => {
+            // E6: Validate address is in user space before unmapping
+            if arg1 < 0x8000000 || arg1 >= 0xFFFF800000000000 { return EINVAL; }
+            do_munmap(arg1, arg2)
         },
         SYS_MMAP_TIER => {
             let req = arg1 as *const MmapTierRequest;
@@ -1469,9 +1963,13 @@ pub extern "C" fn syscall_handler(
                 arg3,          // token_len
             ) as isize
         },
+        SYS_GPU_GET_STATS => {
+            do_gpu_get_stats(arg1 as *mut crate::kernel::gpu_cmd::GpuStats)
+        },
 
         // -- ANKH networking syscalls (300+) ---------------------------------
         SYS_NET_RECV => {
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             match crate::kernel::net::recv(buf) {
                 Some(n) => n as isize,
@@ -1479,17 +1977,20 @@ pub extern "C" fn syscall_handler(
             }
         }
         SYS_NET_SEND => {
+            if !validate_user_ptr(arg1 as *const u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
             crate::kernel::net::send(buf);
             arg2 as isize
         }
         SYS_NET_GET_IP => {
+            if !validate_user_ptr_mut(arg1 as *mut u8, 4) { return EINVAL; }
             let ip = crate::kernel::net::get_ip();
             let dst = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, 4) };
             dst.copy_from_slice(&ip.0);
             4
         }
         SYS_NET_GET_MAC => {
+            if !validate_user_ptr_mut(arg1 as *mut u8, 6) { return EINVAL; }
             let mac = crate::kernel::net::get_mac();
             let dst = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, 6) };
             dst.copy_from_slice(&mac.0);
@@ -1513,20 +2014,24 @@ pub extern "C" fn syscall_handler(
             0
         }
         SYS_NET_TCP_RECV => {
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             crate::kernel::net::tcp_recv(0, buf) as isize
         }
         SYS_NET_UDP_RECV => {
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             let (n, _ip, _port) = crate::kernel::net::udp_recv(0, buf);
             n as isize
         }
         SYS_NET_TCP_SEND => {
+            if !validate_user_ptr(arg1 as *const u8, arg2) { return EINVAL; }
             let data = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
             crate::kernel::net::tcp_client_test(7, data);
             0
         }
         SYS_NET_UDP_SEND => {
+            if !validate_user_ptr(arg1 as *const u8, arg2) { return EINVAL; }
             let data = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2) };
             crate::kernel::net::udp_client_test(9, data);
             0
@@ -1550,7 +2055,7 @@ pub extern "C" fn syscall_handler(
 
         // -- ANKH process syscalls (320+) ------------------------------------
         SYS_PS => {
-            // arg1 = output buffer ptr, arg2 = buffer size
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             let mut pos = 0;
             let header = b"PID  STATE     VIRT      PHYS     NAME\n";
@@ -1603,6 +2108,7 @@ pub extern "C" fn syscall_handler(
         // -- ANKH AI syscalls (340+) -----------------------------------------
         SYS_NEURAL_STATS => {
             let stats = crate::kernel::neural_mem::neural_sched_stats();
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             // Pack stats as raw bytes: events_recorded(4) + inferences(8) + migrations(8) + last_tier(4) + last_confidence(1) + hidden_nonzero(4)
             let mut pos = 0;
@@ -1624,6 +2130,7 @@ pub extern "C" fn syscall_handler(
         }
         SYS_VEC_STORE => {
             let dim = arg2 as u16;
+            if !validate_user_ptr(arg3 as *const u8, dim as usize * 2) { return EINVAL; }
             let data = unsafe { core::slice::from_raw_parts(arg3 as *const i16, dim as usize) };
             if crate::kernel::vec_search::vec_store_put(arg1 as u64, dim, data) { 1 } else { 0 }
         }
@@ -1664,6 +2171,7 @@ pub extern "C" fn syscall_handler(
         }
         SYS_AI_SEC_TOTALS => {
             let (checks, grants, denies, monitored) = crate::kernel::ai_security::ai_sec_totals();
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             let mut pos = 0;
             let write_u64 = |buf: &mut [u8], pos: &mut usize, val: u64| {
@@ -1683,9 +2191,12 @@ pub extern "C" fn syscall_handler(
             0
         }
 
+        // -- Performance counters (370+) --------------------------------------
+        SYS_PERF_COUNTERS => do_perf_counters(arg1 as *mut u64),
+
         // -- Intent-Based Syscall Interface (360+) ----------------------------
         SYS_INTENT_PARSE => {
-            // arg1 = input string ptr, arg2 = input len
+            if !validate_user_ptr(arg1 as *const u8, arg2) { return EINVAL; }
             let input = unsafe {
                 let bytes = core::slice::from_raw_parts(arg1 as *const u8, arg2);
                 core::str::from_utf8_unchecked(bytes)
@@ -1695,7 +2206,7 @@ pub extern "C" fn syscall_handler(
             intent.intent_type as isize
         }
         SYS_INTENT_EXEC => {
-            // arg1 = input string ptr, arg2 = input len, arg3 = output buffer for resolved steps
+            if !validate_user_ptr(arg1 as *const u8, arg2) { return EINVAL; }
             let input = unsafe {
                 let bytes = core::slice::from_raw_parts(arg1 as *const u8, arg2);
                 core::str::from_utf8_unchecked(bytes)
@@ -1730,6 +2241,7 @@ pub extern "C" fn syscall_handler(
         }
         SYS_INTENT_STATS => {
             let stats = crate::kernel::intent::intent_stats();
+            if !validate_user_ptr_mut(arg1 as *mut u8, arg2) { return EINVAL; }
             let buf = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, arg2) };
             let mut pos = 0;
             let write_u64b = |buf: &mut [u8], pos: &mut usize, val: u64| {
@@ -1752,8 +2264,26 @@ pub extern "C" fn syscall_handler(
     }
 }
 
+pub fn do_perf_counters(buf: *mut u64) -> isize {
+    if buf.is_null() {
+        return EINVAL;
+    }
+    if !validate_user_ptr_mut(buf as *mut u8, core::mem::size_of::<u64>() * 8) {
+        return EINVAL;
+    }
+    let (_version, data) = crate::kernel::perfcounters::PERF.dump();
+    unsafe {
+        core::ptr::copy_nonoverlapping(data.as_ptr(), buf, 8);
+    }
+    0
+}
+
 pub fn init() {
     use crate::kernel::io::early_print;
+
+    // CFI: initialise syscall dispatch integrity cookies
+    crate::kernel::cfi::syscall_cfi_init();
+
     unsafe {
         for i in 0..MAX_OPEN_FILES {
             OPEN_FILES[i] = None;

@@ -63,6 +63,10 @@ impl WindowManager {
     pub fn close_window(&mut self, id: WindowId) {
         for i in 0..MAX_WINDOWS {
             if self.windows[i].map_or(false, |w| w.id == id) {
+                // H51: Also remove the compositor layer when closing a window
+                if let Some(w) = self.windows[i] {
+                    self.compositor.set_layer_visible(w.layer_idx, false);
+                }
                 if self.focus == Some(id) { self.focus = None; }
                 self.windows[i] = None;
                 return;

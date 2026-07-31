@@ -31,7 +31,6 @@ xen_start32:
     leaq msg1(%rip), %rdi; call debug_puts
     leaq msg2(%rip), %rdi; call debug_puts
 
-    sti
     call kernel_main
 
     leaq msg_err(%rip), %rdi; call debug_puts

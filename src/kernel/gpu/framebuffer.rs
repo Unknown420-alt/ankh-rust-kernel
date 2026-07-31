@@ -70,10 +70,6 @@ impl Framebuffer {
                 let p = self.base.add(offset) as *mut u32;
                 core::ptr::write_volatile(p, color.to_rgba());
             }
-            PixelFormat::Bgra8888 => {
-                let p = self.base.add(offset) as *mut u32;
-                core::ptr::write_volatile(p, color.to_bgra());
-            }
             PixelFormat::Bgr888 => {
                 let p = self.base.add(offset);
                 core::ptr::write_volatile(p, color.b);

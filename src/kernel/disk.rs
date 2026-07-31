@@ -110,7 +110,8 @@ impl AtaChannel {
     /// TSC timeout: ~1 second at 2 GHz = 2_000_000_000 cycles.
     /// Use a generous bound so that even deeply-pipelined CPUs or
     /// virtual machines have enough headroom.
-    const TSC_TIMEOUT: u64 = 10_000_000;
+    // H63: ~1 second at 2 GHz (was 10M = 5ms, too short for VMs)
+    const TSC_TIMEOUT: u64 = 2_000_000_000;
 
     fn wait_ready(&self) -> bool {
         let deadline = unsafe { read_tsc().wrapping_add(Self::TSC_TIMEOUT) };
@@ -211,7 +212,7 @@ impl AtaChannel {
     }
 
     pub fn init(&mut self) {
-        self.write_ctrl(2, 0x00); // SRST
+        self.write_ctrl(2, 0x04); // L28: Assert SRST (bit 2) then deassert
 
         // Identify master
         if let Some(ident) = self.identify_device(false) {
@@ -411,16 +412,22 @@ pub fn init() {
 }
 
 pub fn read_sector(drive: u8, lba: u64, buffer: &mut [u8; 512]) -> bool {
-    unsafe { PRIMARY_CHANNEL.read_sector(drive != 0, lba, buffer) }
+    unsafe {
+        if drive < 2 { PRIMARY_CHANNEL.read_sector(drive != 0, lba, buffer) }
+        else { SECONDARY_CHANNEL.read_sector(drive != 2, lba, buffer) }
+    }
 }
 
 pub fn write_sector(drive: u8, lba: u64, buffer: &[u8; 512]) -> bool {
-    unsafe { PRIMARY_CHANNEL.write_sector(drive != 0, lba, buffer) }
+    unsafe {
+        if drive < 2 { PRIMARY_CHANNEL.write_sector(drive != 0, lba, buffer) }
+        else { SECONDARY_CHANNEL.write_sector(drive != 2, lba, buffer) }
+    }
 }
 
 /// Check if any disk is present
 pub fn disk_present() -> bool {
-    unsafe { PRIMARY_CHANNEL.master.present || PRIMARY_CHANNEL.slave.present }
+    unsafe { PRIMARY_CHANNEL.master.present || PRIMARY_CHANNEL.slave.present || SECONDARY_CHANNEL.master.present || SECONDARY_CHANNEL.slave.present }
 }
 
 /// Handle a `DeviceRequest` by performing actual ATA PIO I/O.

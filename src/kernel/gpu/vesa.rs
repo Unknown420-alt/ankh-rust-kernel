@@ -29,7 +29,10 @@ pub static mut VGA: VgaGraphics = VgaGraphics {
     fb_phys: 0, width: 0, height: 0, stride: 0, bpp: 0, pitch: 0, active: false,
 };
 
-unsafe fn vbe_write(reg: u16, val: u16) {
+/// Set to true when VBE init is attempted but skipped (LFB not mapped, etc.)
+pub static mut VBE_FAILED: bool = false;
+
+pub unsafe fn vbe_write(reg: u16, val: u16) {
     outw(VBE_INDEX, reg);
     outw(VBE_DATA, val);
 }
@@ -48,11 +51,61 @@ pub fn framebuffer_addr() -> usize {
     unsafe { VGA.fb_phys }
 }
 
+/// Force VGA text mode by disabling VBE via standard VGA registers.
+pub fn force_text_mode() {
+    unsafe {
+        // First, find VGA device on PCI and enable its I/O space
+        for bus in 0..4u16 {
+            for dev in 0..32u16 {
+                let vendev = crate::kernel::pci::pci_read(bus as u8, dev as u8, 0, 0x00);
+                let vid = vendev as u16;
+                let did = (vendev >> 16) as u16;
+                if vid == 0x1234 && did == 0x1111 {
+                    // Enable I/O space (bit 0) and memory space (bit 1) on PCI command
+                    let cmd = crate::kernel::pci::pci_read(bus as u8, dev as u8, 0, 0x04);
+                    crate::kernel::pci::pci_write(bus as u8, dev as u8, 0, 0x04, cmd | 0x03);
+                }
+            }
+        }
+
+        // Disable VBE via Bochs/QEMU I/O ports
+        outw(VBE_INDEX, VBE_ENABLE);
+        outw(VBE_DATA, 0x00);
+
+        // Verify VBE is disabled
+        outw(VBE_INDEX, VBE_ENABLE);
+        let status = inw(VBE_DATA);
+        if status != 0 {
+            // VBE still active — try harder: set mode 3 (text) via INT 10h equivalent
+            // Write to VGA misc output register
+            core::arch::asm!("out dx, al", in("dx") 0x3C2u16, in("al") 0x63u8);
+        }
+
+        // Clear VGA memory to ensure text mode is visible
+        let vga = 0xB8000 as *mut u16;
+        for i in 0..(80 * 25) {
+            core::ptr::write_volatile(vga.add(i), 0x0720);
+        }
+    }
+}
+
 /// Try to initialize VGA graphics mode, falling back to text mode.
+/// NOTE: VBE linear framebuffer (LFB) at ~0xFD000000 is NOT mapped in page tables.
+/// Even if VBE mode set succeeds, writing to the LFB causes a page fault.
+/// VBE init requires: (1) identity-map the LFB physical address in page tables,
+/// (2) verify CRTC horizontal/vertical timing is valid for the chosen mode.
+/// Both are blocked until the VMM supports dynamic mapping.
 pub fn try_init_graphics() {
     use super::display;
 
     early_print("[DISPLAY] Probing VGA graphics mode...\n");
+
+    // Explicitly disable VBE graphics mode (may be active from BIOS)
+    // Write to Bochs/QEMU VBE I/O ports to force text mode
+    unsafe {
+        vbe_write(VBE_ENABLE, 0x00); // Disable VBE
+    }
+
     display::init();
 
     unsafe {
@@ -86,12 +139,16 @@ pub fn try_init_graphics() {
                 early_print_hex(is_mmio as usize);
                 early_print("\n");
 
-                if !is_mmio {
-                    early_print("[VGA] BAR0 is I/O space, using text mode\n");
-                    display::draw_test_pattern();
-                    return;
-                }
+                early_print("[VGA] Using text mode (VBE disabled for shell compatibility)\n");
+                display::draw_test_pattern();
+                // VBE init is blocked: LFB at 0xFD000000 is not mapped in page tables,
+                // and VBE mode switching may hang on real hardware without proper CRTC sync.
+                // Set VBE_FAILED flag and return — VBE code below kept for reference.
+                VBE_FAILED = true;
+                return;
 
+                #[allow(unreachable_code)]
+                // ── DEAD CODE below (unreachable until VBE init is enabled) ──
                 let fb_addr = (bar0 & 0xFFFFFFF0) as usize;
                 if fb_addr == 0 {
                     early_print("[VGA] BAR0 zero, using text mode\n");
@@ -145,45 +202,23 @@ pub fn try_init_graphics() {
                 display::FB_BPP = 4;
                 display::FB_INITIALIZED = true;
 
-                early_print("[VGA] Graphics mode ready\n");
-
-                // Draw test pattern to prove framebuffer works
+                // Clear framebuffer to black
                 let fb = fb_addr as *mut u8;
                 let w = x as usize;
                 let h = y as usize;
                 let stride_us = stride as usize;
-
                 for py in 0..h {
                     for px in 0..w {
                         let off = py * stride_us + px * 4;
-                        let r = (px * 255 / w) as u8;
-                        let g = (py * 255 / h) as u8;
-                        let b = 128u8;
-                        // BGRA format
-                        core::ptr::write_volatile(fb.add(off), b);
-                        core::ptr::write_volatile(fb.add(off + 1), g);
-                        core::ptr::write_volatile(fb.add(off + 2), r);
+                        core::ptr::write_volatile(fb.add(off), 0x00);
+                        core::ptr::write_volatile(fb.add(off + 1), 0x00);
+                        core::ptr::write_volatile(fb.add(off + 2), 0x00);
                         core::ptr::write_volatile(fb.add(off + 3), 0xFF);
                     }
                 }
 
-                // Draw text using bitmap font
-                use super::font::{draw_glyph, GLYPH_W, GLYPH_H};
-                let msg = b"ANKH OS VGA";
-                let text_x = (w - msg.len() * GLYPH_W as usize) / 2;
-                let text_y = h / 2 - GLYPH_H as usize / 2;
-                for (i, &ch) in msg.iter().enumerate() {
-                    draw_glyph(
-                        &mut super::framebuffer::Framebuffer::new(
-                            fb, x, y, stride,
-                            super::framebuffer::PixelFormat::Bgra8888),
-                        ch, (text_x + i * GLYPH_W as usize) as u32,
-                        text_y as u32,
-                        super::color::Color::WHITE,
-                        super::color::Color::rgb(0, 0, 80));
-                }
-
-                early_print("[VGA] Test pattern drawn\n");
+                early_print("[VGA] Graphics mode ready\n");
+                early_print("[VGA] Framebuffer cleared to black\n");
                 return;
             }
         }
