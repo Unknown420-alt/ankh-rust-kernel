@@ -11,8 +11,21 @@
 *.vhd
 *.vdi
 *.qcow2
+*.vmdk
 *.bak
 ankh.iso
+
+# ---- Archives & bootloader bundles ----
+*.zip
+*.tar.xz
+/limine-10.8.2/
+
+# ---- Scratch & embedded projects ----
+/boot/
+/terax-ai/
+/user_test.asm
+/test_bss.s
+/test_shell.o
 
 # ---- Screenshots / test captures ----
 *.ppm
@@ -51,8 +64,9 @@ terax-ai-main/
 /iso_build/
 *.iso.bak
 
-# ---- Python analysis scratch ----
-*.pyc
+# ---- Python analysis scratch (root-level only; scripts/ and tests/ are tracked) ----
+/*.py
+/*.pyc
 __pycache__/
 
 # ---- OS noise ----
