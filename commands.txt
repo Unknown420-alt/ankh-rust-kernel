@@ -1,6 +1,0 @@
-help
-uptime
-ls
-cpu
-ps
-echo interactive stdin works

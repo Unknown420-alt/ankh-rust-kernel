@@ -1,8 +1,0 @@
-help
-ls
-pwd
-version
-cpu
-mem
-uptime
-ps

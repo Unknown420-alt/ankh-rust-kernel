@@ -1,6 +1,0 @@
-echo Hello World
-echo ANKH Kernel Works
-echo Test 12345
-ps
-help
-version

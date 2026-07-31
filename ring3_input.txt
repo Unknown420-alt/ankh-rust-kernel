@@ -1,1 +1,0 @@
-helptouch t.txtecho X > t.txtcat t.txtlspsifconfigneuraltcpservernetpollring3
