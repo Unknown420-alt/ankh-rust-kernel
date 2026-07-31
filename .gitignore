@@ -1,29 +1,60 @@
-# Build artifacts
-target/
+# ---- Rust / Cargo build artifacts ----
+/target/
+**/*.rs.bk
 
-# Generated binaries and images
-ankh.bin
-ankh_*.bin
-ankh_*.iso
-ankh_*.elf
-ankh_*.img
-user_test.elf
-simple_kernel.bin
+# ---- Generated kernel binaries & images ----
+*.bin
+*.elf
+*.iso
+*.img
+*.efi
+*.vhd
+*.vdi
+*.qcow2
+*.bak
+ankh.iso
 
-# Test scripts and their output
-test_*.py
-test_*.log
-test_*.bin
-test_*.elf
-test_*.iso
+# ---- Screenshots / test captures ----
+*.ppm
+*.png
+*.bmp
+*.jpg
+*.jpeg
+*.gif
 
-# Debug/analysis output
+# ---- Logs, dumps, serial captures ----
 *.log
+*.txt
 *.pcap
-*_dump*.log
-*_debug*.log
-*_output*.log
+*.bin.vga
+vga_*.bin
+qemu_*.txt
+serial*.txt
+nm_output.txt
+panic_log.txt
 
-# Build intermediates
-*.o
-*.obj
+# ---- Agent / tool session state ----
+/.omo/
+/.mimocode/
+/.ulw-notepad.md
+shareswitch/
+ss/
+
+# ---- Nested third-party / unrelated projects ----
+terax-ai-main/
+
+# ---- ISO staging directories ----
+/isodir/
+/iso/
+/iso_root/
+/grub_iso_root/
+/iso_build/
+*.iso.bak
+
+# ---- Python analysis scratch ----
+*.pyc
+__pycache__/
+
+# ---- OS noise ----
+Thumbs.db
+.DS_Store
